@@ -45,7 +45,7 @@ bin/magento energetic-benchmark:generate-targets <max-urls>
 ```
 
 ```bash
-php vendor/pcode/m2-energetic/tests/benchmark/run_benchmark.php
+php vendor/pcode/m2-energetic-benchmark/benchmark/run_benchmark.php
 ```
 
 The benchmark requires the Vegeta CLI (`attack`, `report`, and `encode`) and system `curl`. The CI benchmark uses Vegeta `12.12.0`. To install that pinned release on Linux x86_64 into `~/.local/bin`:
