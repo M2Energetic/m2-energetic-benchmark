@@ -969,7 +969,8 @@ final class EnergeticBenchmarkRunner
             }
 
             if ($this->pendingSignal === SIGINT) {
-                fwrite(STDERR, "Restoring modules states\n");
+                fwrite(STDOUT, "Aborted via Ctrl+C\n");
+                fwrite(STDOUT, "Restoring modules states\n");
             }
 
             $this->setModuleStates(

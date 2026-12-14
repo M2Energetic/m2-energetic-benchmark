@@ -929,7 +929,14 @@ try {
         substr_count(file_get_contents($interruptLog), 'magento setup:di:compile') === 2,
         'SIGINT recovery did not compile DI once for benchmark transition and once for restoration.'
     );
-    assertBenchmark(strpos($interruptOutput, 'Restoring modules states') !== false, 'SIGINT restoration notice was not printed.');
+    $abortNoticePosition = strpos($interruptOutput, 'Aborted via Ctrl+C');
+    $restoreNoticePosition = strpos($interruptOutput, 'Restoring modules states');
+    assertBenchmark(
+        false !== $abortNoticePosition
+        && false !== $restoreNoticePosition
+        && $abortNoticePosition < $restoreNoticePosition,
+        'Ctrl+C notice must be printed before the SIGINT restoration notice.'
+    );
     assertBenchmark(strpos($interruptOutput, 'SIGINT') !== false, 'SIGINT interruption was not reported.');
 
     $compileInterruptFixture = $fixture . '-compile-interrupt';
@@ -962,8 +969,11 @@ try {
         'SIGINT during DI compilation was not reported.'
     );
     assertBenchmark(
+        strpos($compileInterruptOutput, 'Aborted via Ctrl+C') !== false
+        && strpos($compileInterruptOutput, 'Aborted via Ctrl+C') < strpos($compileInterruptOutput, 'Restoring modules states')
+        &&
         strpos($compileInterruptOutput, 'Restoring modules states') !== false,
-        'SIGINT during DI compilation did not print the restoration notice.'
+        'Ctrl+C notice must precede the SIGINT restoration notice during DI compilation.'
     );
 
     $metadataFixture = $fixture . '-metadata-fallback';
