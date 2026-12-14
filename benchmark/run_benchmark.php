@@ -382,10 +382,11 @@ final class EnergeticBenchmarkRunner
                 break;
             }
         }
-        if ($samplesPath === null
-            || !is_readable($samplesPath)
-        ) {
-            throw new RuntimeException('Readable catalog_product_view samples.txt not found. Collect samples first.');
+        if (null === $samplesPath) {
+            return $this->readBenchmarkMetadata();
+        }
+        if (!is_readable($samplesPath)) {
+            throw new RuntimeException('catalog_product_view samples.txt exists but is not readable.');
         }
 
         $samples = ['guest' => false, 'customer' => false, 'cold_requests' => true, 'hot_requests' => true];
@@ -426,13 +427,84 @@ final class EnergeticBenchmarkRunner
         return $samples;
     }
 
+    private function readBenchmarkMetadata(): array
+    {
+        $metadataPath = $this->benchmarkDirectory . '/metadata.txt';
+        if (!is_file($metadataPath)
+            || !is_readable($metadataPath)
+        ) {
+            throw new RuntimeException(
+                'Readable catalog_product_view samples.txt or benchmark metadata.txt not found. '
+                . 'Collect samples or generate benchmark targets first.'
+            );
+        }
+
+        $metadata = [
+            'guest' => false,
+            'customer' => false,
+            'cold_requests' => false,
+            'hot_requests' => false,
+        ];
+        $found = [];
+        $contents = file($metadataPath, FILE_IGNORE_NEW_LINES);
+        if (false === $contents) {
+            throw new RuntimeException('Could not read benchmark metadata.');
+        }
+
+        foreach ($contents as $line) {
+            $separator = strpos($line, ':');
+            if (false === $separator) {
+                continue;
+            }
+
+            $key = trim(substr($line, 0, $separator));
+            if (!array_key_exists($key, $metadata)) {
+                continue;
+            }
+
+            $value = strtolower(trim(substr($line, $separator + 1)));
+            if ('yes' !== $value
+                && 'no' !== $value
+            ) {
+                throw new RuntimeException('Benchmark metadata has invalid value for ' . $key . '.');
+            }
+
+            $metadata[$key] = 'yes' === $value;
+            $found[$key] = true;
+        }
+
+        foreach (array_keys($metadata) as $key) {
+            if (!isset($found[$key])) {
+                throw new RuntimeException('Benchmark metadata must define ' . $key . '.');
+            }
+        }
+        if (!$metadata['cold_requests']
+            && !$metadata['hot_requests']
+        ) {
+            throw new RuntimeException('Benchmark metadata enables neither cold nor hot requests.');
+        }
+        if (!$metadata['guest']
+            && !$this->includeCustomerTargets
+        ) {
+            throw new RuntimeException('No guest targets are enabled and customer targets were not requested.');
+        }
+        if ($metadata['customer']
+            && !$this->includeCustomerTargets
+            && !$metadata['guest']
+        ) {
+            throw new RuntimeException('Customer-only benchmark metadata requires --include-customer-targets.');
+        }
+
+        return $metadata;
+    }
+
     private function validateTargetFiles(): array
     {
         $targets = [];
         foreach (['guest', 'customer'] as $group) {
             $includeGroup = $group === 'customer'
                 ? $this->includeCustomerTargets
-                : $this->samples['guest'];
+                : ($this->samples['guest'] ?? true);
             if (!$includeGroup) {
                 continue;
             }

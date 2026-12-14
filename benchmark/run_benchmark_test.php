@@ -52,6 +52,10 @@ function prepareBenchmarkFixture(
         "guest: yes\ncustomer: no\ncold_requests: yes\nhot_requests: yes\n"
     );
     file_put_contents(
+        $root . '/var/energetic/benchmark/metadata.txt',
+        "guest: no\ncustomer: no\ncold_requests: no\nhot_requests: no\n"
+    );
+    file_put_contents(
         $root . '/var/energetic/benchmark/targets_guest.txt',
         $guestTargets ?? "GET https://energetic_cz.shop.example.test/a\n\nGET https://energetic_de.shop.example.test/b\nX-Benchmark-Fixture: preserved\n"
     );
@@ -485,6 +489,14 @@ try {
     );
     assertBenchmark(substr_count($commands, 'vegeta encode -to=json') === 8, 'Per-request latency results were not decoded for both states and phases.');
     assertBenchmark(strpos($output, 'failed samples 2') !== false, 'Failed requests were not reported or excluded from the fastest successful latency.');
+    assertBenchmark(
+        strpos($output, 'Cold requests:') !== false && strpos($output, 'Hot requests:') !== false,
+        'samples.txt must take precedence over benchmark metadata.'
+    );
+    assertBenchmark(
+        strpos($commands, 'old-customer-target') === false,
+        'Disabled benchmark metadata groups must not run stale customer targets.'
+    );
     assertBenchmark(strpos($output, 'measured samples 20; failed samples 2') !== false, 'Each target was not measured exactly ten times per phase.');
     assertBenchmark(strpos($commands, 'magento module:status PCODE_M2Energetic --no-ansi') !== false, 'Module status was not read.');
     assertBenchmark(strpos($commands, 'magento module:disable PCODE_M2Energetic') !== false, 'Energetic disable command missing.');
@@ -954,6 +966,76 @@ try {
         'SIGINT during DI compilation did not print the restoration notice.'
     );
 
+    $metadataFixture = $fixture . '-metadata-fallback';
+    $metadataBin = $metadataFixture . '/bin';
+    $metadataLog = $metadataFixture . '/commands.log';
+    $metadataRoot = prepareBenchmarkFixture($metadataFixture, $metadataBin, $metadataLog);
+    file_put_contents(
+        $metadataRoot . '/var/energetic/benchmark/targets_customer.txt',
+        "GET https://energetic_cz.shop.example.test/old-customer-target\n"
+    );
+    unlink($metadataRoot . '/var/energetic/samples/catalog_product_view/samples.txt');
+    file_put_contents(
+        $metadataRoot . '/var/energetic/benchmark/metadata.txt',
+        "guest: yes\ncustomer: no\ncold_requests: yes\nhot_requests: no\n"
+    );
+    [$metadataCode, $metadataOutput] = runBenchmarkFixture(
+        $runner,
+        $metadataRoot,
+        $metadataBin,
+        $metadataLog,
+        false,
+        false,
+        false,
+        '2'
+    );
+    assertBenchmark($metadataCode === 0, 'Benchmark failed to read metadata when samples.txt is absent: ' . $metadataOutput);
+    assertBenchmark(strpos($metadataOutput, 'Cold requests:') !== false, 'Metadata cold request setting was not used.');
+    assertBenchmark(strpos($metadataOutput, 'Hot requests:') === false, 'Metadata hot request setting was ignored.');
+    assertBenchmark(strpos($metadataOutput, 'PROGRESS 8/8') !== false, 'Metadata phases did not control progress accounting.');
+    $metadataCommands = file_get_contents($metadataLog);
+    assertBenchmark(substr_count($metadataCommands, 'vegeta attack -lazy ') === 8, 'Metadata phase selection did not control Vegeta attacks.');
+    assertBenchmark(strpos($metadataCommands, 'hot-') === false, 'Hot attacks ran despite metadata disabling hot requests.');
+    assertBenchmark(
+        strpos($metadataCommands, 'old-customer-target') === false,
+        'Metadata that disables customer targets must not run an existing customer target file.'
+    );
+    file_put_contents(
+        $metadataRoot . '/var/energetic/benchmark/metadata.txt',
+        "guest: yes\ncustomer: no\ncold_requests: yes\n"
+    );
+    [$invalidMetadataCode, $invalidMetadataOutput] = runBenchmarkFixture(
+        $runner,
+        $metadataRoot,
+        $metadataBin,
+        $metadataLog,
+        false
+    );
+    assertBenchmark($invalidMetadataCode !== 0, 'Incomplete benchmark metadata unexpectedly passed validation.');
+    assertBenchmark(
+        strpos($invalidMetadataOutput, 'Benchmark metadata must define hot_requests.') !== false,
+        'Incomplete benchmark metadata error was not explained.'
+    );
+    file_put_contents(
+        $metadataRoot . '/var/energetic/samples/catalog_product_view/samples.txt',
+        "guest: no\ncustomer: no\ncold_requests: yes\nhot_requests: no\n"
+    );
+    [$samplesPrecedenceCode, $samplesPrecedenceOutput] = runBenchmarkFixture(
+        $runner,
+        $metadataRoot,
+        $metadataBin,
+        $metadataLog,
+        false,
+        false,
+        false,
+        '2'
+    );
+    assertBenchmark(
+        $samplesPrecedenceCode !== 0
+        && strpos($samplesPrecedenceOutput, 'No guest targets are enabled') !== false,
+        'Existing samples.txt must take precedence over benchmark metadata.'
+    );
+
     echo "Benchmark smoke tests passed.\n";
 } finally {
     removeBenchmarkFixture($fixture);
@@ -968,4 +1050,5 @@ try {
     removeBenchmarkFixture($fixture . '-di-compile-rmdir-persistent');
     removeBenchmarkFixture($fixture . '-interrupt');
     removeBenchmarkFixture($fixture . '-compile-interrupt');
+    removeBenchmarkFixture($fixture . '-metadata-fallback');
 }

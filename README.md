@@ -38,10 +38,20 @@ This Magento module doesn't expose configurable options.
 
 For reliable results, run the benchmark on a quiet machine with no CPU-intensive tasks and low I/O activity.
 
-Run both commands from the Magento root. First, generate the Vegeta target files from previously collected samples. `max-urls` is the positive maximum number of product URLs to generate per product type per store. Higher `max-urls` parameter makes benchmark run for longer time. Then run the benchmark using those target files:
+Run both commands from the Magento root. `max-urls` is the positive maximum number of product URLs to generate per product type per store. Higher `max-urls` makes the benchmark run longer. By default, generate targets from explicit product paths or automatically selected products; use `--use-samples` to retain the workflow based on previously collected samples:
 
 ```bash
 bin/magento energetic-benchmark:generate-targets <max-urls>
+```
+
+For explicit products, provide a store ID and one or more repeatable request paths. Use `--auto` instead of `--path` to select products automatically. Hyva stores and their customer IDs use the corresponding `--hyva-*` options. Guest and cold/hot variations are enabled by default; the `--exclude-*` options can disable them. The command saves these benchmark settings to `var/energetic/benchmark/metadata.txt` and does not overwrite Collector samples. When `samples.txt` is absent, the runner reads that metadata file; when samples are present, they remain authoritative. Customer targets are opt-in in the runner, so use `--include-customer-targets` when guest targets were excluded.
+
+Different examples of options passed to this command:
+
+```bash
+bin/magento energetic-benchmark:generate-targets 3 --store-id=1 --path=product-one.html --path=product-two.html
+bin/magento energetic-benchmark:generate-targets 3 --store-id=1 --auto --customer-id=12 --exclude-guest-variation
+bin/magento energetic-benchmark:generate-targets 3 --use-samples
 ```
 
 ```bash

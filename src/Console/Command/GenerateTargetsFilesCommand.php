@@ -6,7 +6,6 @@ namespace PCODE\M2EnergeticBenchmark\Console\Command;
 
 use Magento\Framework\App\State;
 use Magento\Framework\Exception\LocalizedException;
-use Magento\Framework\ObjectManagerInterface;
 use Magento\Framework\UrlInterface;
 use Magento\Store\Api\Data\StoreInterface;
 use Magento\Store\Model\StoreManagerInterface;
@@ -15,8 +14,19 @@ use PCODE\M2Energetic\Api\RegistryMetadataInterface;
 use PCODE\M2Energetic\Api\UrlRequesterMetadataInterface;
 use PCODE\M2Energetic\Model\Registry as EnergeticRegistry;
 use PCODE\M2Energetic\Provider\AutoProductsProvider;
+use PCODE\M2Energetic\Provider\AutoProductsProviderFactory;
 use PCODE\M2Energetic\Provider\CustomerCookieProvider;
+use PCODE\M2Energetic\Provider\CustomerCookieProviderFactory;
 use PCODE\M2Energetic\Provider\ProductLinkProductIdsProvider;
+use PCODE\M2Energetic\Provider\ProductLinkProductIdsProviderFactory;
+use PCODE\M2EnergeticCollector\Provider\AutoPathsProvider;
+use PCODE\M2EnergeticCollector\Provider\AutoPathsProviderFactory;
+use PCODE\M2EnergeticCollector\Provider\HomepageProductIdsProvider;
+use PCODE\M2EnergeticCollector\Provider\HomepageProductIdsProviderFactory;
+use PCODE\M2EnergeticCollector\Provider\ProductsDataByPathsProvider;
+use PCODE\M2EnergeticCollector\Provider\ProductsDataByPathsProviderFactory;
+use PCODE\M2EnergeticCollector\Validator\CustomerForStoreValidator;
+use PCODE\M2EnergeticCollector\Validator\StoreHasNoProductRatingsValidator;
 use RuntimeException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
@@ -29,6 +39,17 @@ class GenerateTargetsFilesCommand extends Command
     private const COMMAND_NAME = 'energetic-benchmark:generate-targets';
     private const ARGUMENT_MAX_URLS = 'max-urls';
     private const OPTION_FULL_ACTION_NAME = 'full-action-name';
+    private const OPTION_USE_SAMPLES = 'use-samples';
+    private const OPTION_STORE_ID = 'store-id';
+    private const OPTION_HYVA_STORE_ID = 'hyva-store-id';
+    private const OPTION_PATH = 'path';
+    private const OPTION_CUSTOMER_ID = 'customer-id';
+    private const OPTION_HYVA_CUSTOMER_ID = 'hyva-customer-id';
+    private const OPTION_EXCLUDE_COLD_VARIATION = 'exclude-cold-variation';
+    private const OPTION_EXCLUDE_HOT_VARIATION = 'exclude-hot-variation';
+    private const OPTION_EXCLUDE_GUEST_VARIATION = 'exclude-guest-variation';
+    private const OPTION_EXCLUDE_CUSTOMER_VARIATION = 'exclude-customer-variation';
+    private const OPTION_AUTO = 'auto';
     private const OPTION_SEED = 'seed';
 
     /**
@@ -42,33 +63,66 @@ class GenerateTargetsFilesCommand extends Command
     private $storeManager;
 
     /**
-     * @var ObjectManagerInterface
-     */
-    private $objectManager;
-
-    /**
      * @var EnergeticRegistry
      */
     private $energeticRegistry;
 
+    /** @var AutoProductsProviderFactory */
+    private $autoProductsProviderFactory;
+
+    /** @var ProductLinkProductIdsProviderFactory */
+    private $productLinkProductIdsProviderFactory;
+
+    /** @var CustomerCookieProviderFactory */
+    private $customerCookieProviderFactory;
+
+    /** @var AutoPathsProviderFactory */
+    private $autoPathsProviderFactory;
+
+    /** @var HomepageProductIdsProviderFactory */
+    private $homepageProductIdsProviderFactory;
+
+    /** @var ProductsDataByPathsProviderFactory */
+    private $productsDataByPathsProviderFactory;
+
+    /** @var CustomerForStoreValidator */
+    private $customerForStoreValidator;
+
+    /** @var StoreHasNoProductRatingsValidator */
+    private $storeHasNoProductRatingsValidator;
+
     public function __construct(
         State $appState,
         StoreManagerInterface $storeManager,
-        ObjectManagerInterface $objectManager,
         EnergeticRegistry $energeticRegistry,
+        AutoProductsProviderFactory $autoProductsProviderFactory,
+        ProductLinkProductIdsProviderFactory $productLinkProductIdsProviderFactory,
+        CustomerCookieProviderFactory $customerCookieProviderFactory,
+        AutoPathsProviderFactory $autoPathsProviderFactory,
+        HomepageProductIdsProviderFactory $homepageProductIdsProviderFactory,
+        ProductsDataByPathsProviderFactory $productsDataByPathsProviderFactory,
+        CustomerForStoreValidator $customerForStoreValidator,
+        StoreHasNoProductRatingsValidator $storeHasNoProductRatingsValidator,
         ?string $name = null
     ) {
         parent::__construct($name);
         $this->appState = $appState;
         $this->storeManager = $storeManager;
-        $this->objectManager = $objectManager;
         $this->energeticRegistry = $energeticRegistry;
+        $this->autoProductsProviderFactory = $autoProductsProviderFactory;
+        $this->productLinkProductIdsProviderFactory = $productLinkProductIdsProviderFactory;
+        $this->customerCookieProviderFactory = $customerCookieProviderFactory;
+        $this->autoPathsProviderFactory = $autoPathsProviderFactory;
+        $this->homepageProductIdsProviderFactory = $homepageProductIdsProviderFactory;
+        $this->productsDataByPathsProviderFactory = $productsDataByPathsProviderFactory;
+        $this->customerForStoreValidator = $customerForStoreValidator;
+        $this->storeHasNoProductRatingsValidator = $storeHasNoProductRatingsValidator;
     }
 
     protected function configure(): void
     {
         $this->setName(self::COMMAND_NAME)
-            ->setDescription('Generate Vegeta targets from collected sample metadata');
+            ->setDescription('Generate Vegeta targets from samples or explicit product paths');
 
         $this->addArgument(
             self::ARGUMENT_MAX_URLS,
@@ -88,6 +142,72 @@ class GenerateTargetsFilesCommand extends Command
             InputOption::VALUE_REQUIRED,
             'Optional integer seed for reproducible pseudo-random product selection'
         );
+        $this->addOption(
+            self::OPTION_USE_SAMPLES,
+            null,
+            InputOption::VALUE_NONE,
+            'Use previously collected sample metadata and product IDs'
+        );
+        $this->addOption(
+            self::OPTION_STORE_ID,
+            null,
+            InputOption::VALUE_REQUIRED,
+            'Luma store ID'
+        );
+        $this->addOption(
+            self::OPTION_HYVA_STORE_ID,
+            null,
+            InputOption::VALUE_REQUIRED,
+            'Optional Hyva store ID'
+        );
+        $this->addOption(
+            self::OPTION_PATH,
+            null,
+            InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY,
+            'Product request path; may be specified multiple times'
+        );
+        $this->addOption(
+            self::OPTION_CUSTOMER_ID,
+            null,
+            InputOption::VALUE_REQUIRED,
+            'Customer ID for the Luma store customer variation'
+        );
+        $this->addOption(
+            self::OPTION_HYVA_CUSTOMER_ID,
+            null,
+            InputOption::VALUE_REQUIRED,
+            'Customer ID for the Hyva store customer variation'
+        );
+        $this->addOption(
+            self::OPTION_EXCLUDE_COLD_VARIATION,
+            null,
+            InputOption::VALUE_NONE,
+            'Exclude cold benchmark requests'
+        );
+        $this->addOption(
+            self::OPTION_EXCLUDE_HOT_VARIATION,
+            null,
+            InputOption::VALUE_NONE,
+            'Exclude hot benchmark requests'
+        );
+        $this->addOption(
+            self::OPTION_EXCLUDE_GUEST_VARIATION,
+            null,
+            InputOption::VALUE_NONE,
+            'Exclude guest targets'
+        );
+        $this->addOption(
+            self::OPTION_EXCLUDE_CUSTOMER_VARIATION,
+            null,
+            InputOption::VALUE_NONE,
+            'Exclude customer targets'
+        );
+        $this->addOption(
+            self::OPTION_AUTO,
+            null,
+            InputOption::VALUE_NONE,
+            'Automatically select products for supported product types'
+        );
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
@@ -99,8 +219,15 @@ class GenerateTargetsFilesCommand extends Command
                 throw new \InvalidArgumentException('Unsupported full action name: ' . $fullActionName);
             }
             $seed = $this->parseSeed($input->getOption(self::OPTION_SEED));
-            $samplesInfo = $this->readSamplesInfo($fullActionName);
-            $this->validateSamplesInfo($samplesInfo);
+            $useSamples = (bool) $input->getOption(self::OPTION_USE_SAMPLES);
+            $generationOptions = null;
+            if ($useSamples) {
+                $samplesInfo = $this->readSamplesInfo($fullActionName);
+                $this->validateSamplesInfo($samplesInfo);
+            } else {
+                $generationOptions = $this->readGenerationOptions($input);
+                $samplesInfo = $generationOptions;
+            }
 
             try {
                 $this->appState->setAreaCode(UrlRequesterMetadataInterface::AREA_FRONTEND);
@@ -117,11 +244,101 @@ class GenerateTargetsFilesCommand extends Command
             );
 
             /** @var AutoProductsProvider $autoProductsProvider */
-            $autoProductsProvider = $this->objectManager->get(AutoProductsProvider::class);
+            $autoProductsProvider = $this->autoProductsProviderFactory->create();
             /** @var ProductLinkProductIdsProvider $productLinkProductIdsProvider */
-            $productLinkProductIdsProvider = $this->objectManager->get(ProductLinkProductIdsProvider::class);
+            $productLinkProductIdsProvider = $this->productLinkProductIdsProviderFactory->create();
             /** @var CustomerCookieProvider $customerCookieProvider */
-            $customerCookieProvider = $this->objectManager->get(CustomerCookieProvider::class);
+            $customerCookieProvider = $this->customerCookieProviderFactory->create();
+
+            if (!$useSamples) {
+                if (!$this->validateGenerationStores($generationOptions, $output)) {
+                    return 1;
+                }
+
+                if (!$generationOptions['auto']) {
+                    /** @var ProductsDataByPathsProvider $productsDataByPathsProvider */
+                    $productsDataByPathsProvider = $this->productsDataByPathsProviderFactory->create();
+                    /** @var HomepageProductIdsProvider $homepageProductIdsProvider */
+                    $homepageProductIdsProvider = $this->homepageProductIdsProviderFactory->create();
+                    $samplesInfo['request_paths_by_store'] = $this->getManualRequestPaths(
+                        $productsDataByPathsProvider,
+                        $homepageProductIdsProvider,
+                        $generationOptions['paths'],
+                        [$generationOptions['store_id'], $generationOptions['hyva_store_id']],
+                        $maxUrls,
+                        $output
+                    );
+                } else {
+                    /** @var AutoPathsProvider $autoPathsProvider */
+                    $autoPathsProvider = $this->autoPathsProviderFactory->create();
+                    /** @var HomepageProductIdsProvider $homepageProductIdsProvider */
+                    $homepageProductIdsProvider = $this->homepageProductIdsProviderFactory->create();
+                    $samplesInfo['request_paths_by_store'] = [];
+                    $samplesInfo['product_types'] = [];
+                    foreach ([$generationOptions['store_id'], $generationOptions['hyva_store_id']] as $storeId) {
+                        if (null === $storeId) {
+                            continue;
+                        }
+
+                        $this->storeHasNoProductRatingsValidator->execute($storeId, $output);
+                        [$selectedPaths, $selectedTypes, $excludedProductIds] = $autoPathsProvider->provide(
+                            $storeId,
+                            null,
+                            $seed,
+                            $output
+                        );
+                        if ([] === $selectedPaths) {
+                            throw new RuntimeException('No auto product paths found for store ID ' . $storeId . '.');
+                        }
+
+                        $homepageProductIds = array_map(
+                            'intval',
+                            $homepageProductIdsProvider->provide($storeId)
+                        );
+                        $selectedProductIds = array_map('intval', $excludedProductIds);
+                        $selectedLinkProductIds = [];
+                        foreach ($selectedProductIds as $selectedProductId) {
+                            $selectedLinkProductIds = array_merge(
+                                $selectedLinkProductIds,
+                                $productLinkProductIdsProvider->provide($selectedProductId)
+                            );
+                        }
+
+                        $excludeProductIds = array_values(array_unique(array_merge(
+                            $homepageProductIds,
+                            array_map('intval', $selectedLinkProductIds)
+                        )));
+                        $excludeLinkProductIds = array_values(array_unique(array_merge(
+                            $homepageProductIds,
+                            $selectedProductIds
+                        )));
+                        $requestPaths = $selectedPaths;
+                        if ($maxUrls > 1) {
+                            $requestPaths = array_merge(
+                                $requestPaths,
+                                $this->fetchProductRequestPaths(
+                                    $autoProductsProvider,
+                                    $productLinkProductIdsProvider,
+                                    $storeId,
+                                    $selectedTypes,
+                                    $excludeProductIds,
+                                    $maxUrls - 1,
+                                    $seed,
+                                    $output,
+                                    $excludeLinkProductIds,
+                                    false,
+                                    true
+                                )
+                            );
+                        }
+                        $samplesInfo['request_paths_by_store'][$storeId] = array_values(array_unique($requestPaths));
+                        $samplesInfo['product_types'] = array_values(array_unique(array_merge(
+                            $samplesInfo['product_types'],
+                            $selectedTypes
+                        )));
+                    }
+                }
+            }
 
             $targetGroups = $this->generateTargets(
                 $autoProductsProvider,
@@ -132,16 +349,35 @@ class GenerateTargetsFilesCommand extends Command
                 $seed,
                 $output
             );
-            if ([] === $targetGroups['guest'] && [] === $targetGroups['customer']) {
-                throw new RuntimeException('No product URLs found.');
-            }
-
             $targetsDirectory = BP . '/var/energetic/benchmark';
             if (!is_dir($targetsDirectory)
-                && !@mkdir($targetsDirectory, 0755, true)
+                && !mkdir($targetsDirectory, 0755, true)
                 && !is_dir($targetsDirectory)
             ) {
                 throw new RuntimeException('Failed to create directory: ' . $targetsDirectory);
+            }
+
+            if (!$useSamples) {
+                $metadataPath = $targetsDirectory . '/metadata.txt';
+                if (is_file($metadataPath)
+                    && !unlink($metadataPath)
+                ) {
+                    throw new RuntimeException('Failed to remove stale benchmark metadata: ' . $metadataPath);
+                }
+            }
+
+            if (!$useSamples
+                && [] === $targetGroups['guest']
+                && [] === $targetGroups['customer']
+            ) {
+                foreach (['guest', 'customer'] as $group) {
+                    $staleTargetsFile = $targetsDirectory . '/targets_' . $group . '.txt';
+                    if (is_file($staleTargetsFile)) {
+                        unlink($staleTargetsFile);
+                    }
+                }
+
+                throw new RuntimeException('No product URLs found.');
             }
 
             foreach (['guest', 'customer'] as $group) {
@@ -150,7 +386,7 @@ class GenerateTargetsFilesCommand extends Command
                 }
 
                 $targetsFile = $targetsDirectory . '/targets_' . $group . '.txt';
-                if (false === file_put_contents($targetsFile, implode("\n", $targetGroups[$group]))) {
+                if (false === file_put_contents($targetsFile, implode("\n\n", $targetGroups[$group]))) {
                     throw new RuntimeException('Failed to write targets file: ' . $targetsFile);
                 }
                 $output->writeln(sprintf(
@@ -158,6 +394,27 @@ class GenerateTargetsFilesCommand extends Command
                     count($targetGroups[$group]),
                     $targetsFile
                 ));
+            }
+
+            if (!$useSamples) {
+                foreach (['guest', 'customer'] as $group) {
+                    if ([] !== $targetGroups[$group]) {
+                        continue;
+                    }
+
+                    $staleTargetsFile = $targetsDirectory . '/targets_' . $group . '.txt';
+                    if (is_file($staleTargetsFile)) {
+                        unlink($staleTargetsFile);
+                    }
+                }
+            }
+
+            if (!$useSamples) {
+                $this->writeBenchmarkMetadata($targetsDirectory, $samplesInfo);
+            } else {
+                if ([] === $targetGroups['guest'] && [] === $targetGroups['customer']) {
+                    throw new RuntimeException('No product URLs found.');
+                }
             }
         } catch (\Throwable $exception) {
             $output->writeln('<error>' . $exception->getMessage() . '</error>');
@@ -193,6 +450,260 @@ class GenerateTargetsFilesCommand extends Command
         return (int) $value;
     }
 
+    private function readGenerationOptions(InputInterface $input): array
+    {
+        $options = [
+            'store_id' => $this->parsePositiveIntegerOption(
+                $input->getOption(self::OPTION_STORE_ID),
+                self::OPTION_STORE_ID
+            ),
+            'hyva_store_id' => $this->parsePositiveIntegerOption(
+                $input->getOption(self::OPTION_HYVA_STORE_ID),
+                self::OPTION_HYVA_STORE_ID
+            ),
+            'paths' => array_values(array_unique(array_filter(array_map(
+                'trim',
+                (array) $input->getOption(self::OPTION_PATH)
+            ), 'strlen'))),
+            'customer_id' => $this->parsePositiveIntegerOption(
+                $input->getOption(self::OPTION_CUSTOMER_ID),
+                self::OPTION_CUSTOMER_ID
+            ),
+            'hyva_customer_id' => $this->parsePositiveIntegerOption(
+                $input->getOption(self::OPTION_HYVA_CUSTOMER_ID),
+                self::OPTION_HYVA_CUSTOMER_ID
+            ),
+            'exclude_cold' => (bool) $input->getOption(self::OPTION_EXCLUDE_COLD_VARIATION),
+            'exclude_hot' => (bool) $input->getOption(self::OPTION_EXCLUDE_HOT_VARIATION),
+            'exclude_guest' => (bool) $input->getOption(self::OPTION_EXCLUDE_GUEST_VARIATION),
+            'exclude_customer' => (bool) $input->getOption(self::OPTION_EXCLUDE_CUSTOMER_VARIATION),
+            'auto' => (bool) $input->getOption(self::OPTION_AUTO),
+        ];
+
+        if (!$options['auto']
+            && !$options['paths']
+        ) {
+            throw new \InvalidArgumentException('At least one --path is required when --auto is not used.');
+        }
+
+        if ($options['exclude_cold']
+            && $options['exclude_hot']
+        ) {
+            throw new \InvalidArgumentException('At least one cold or hot variation must remain enabled.');
+        }
+        if ($options['exclude_guest']
+            && null === $options['customer_id']
+            && null === $options['hyva_customer_id']
+        ) {
+            throw new \InvalidArgumentException(
+                'Guest variation cannot be excluded without specifying --customer-id or --hyva-customer-id.'
+            );
+        }
+
+        if (null === $options['store_id']
+            && null === $options['hyva_store_id']
+        ) {
+            throw new \InvalidArgumentException('Either --store-id or --hyva-store-id must be specified.');
+        }
+        if (null !== $options['store_id']
+            && $options['store_id'] === $options['hyva_store_id']
+        ) {
+            throw new \InvalidArgumentException('--store-id and --hyva-store-id cannot be equal.');
+        }
+        if (null === $options['store_id']
+            && null !== $options['customer_id']
+        ) {
+            throw new \InvalidArgumentException('--customer-id requires --store-id.');
+        }
+        if (null === $options['hyva_store_id']
+            && null !== $options['hyva_customer_id']
+        ) {
+            throw new \InvalidArgumentException('--hyva-customer-id requires --hyva-store-id.');
+        }
+
+        $hasCustomerForSelectedStores = !$options['exclude_customer']
+            && ((null !== $options['store_id'] && null !== $options['customer_id'])
+                || (null !== $options['hyva_store_id'] && null !== $options['hyva_customer_id']));
+
+        return [
+            'product_types' => $options['auto'] ? CollectMetadataInterface::SUPPORTED_PRODUCT_TYPES : [],
+            'product_ids' => [],
+            'store_id' => $options['store_id'],
+            'hyva_store_id' => $options['hyva_store_id'],
+            'customer' => $hasCustomerForSelectedStores,
+            'customer_id' => $options['customer_id'],
+            'hyva_customer_id' => $options['hyva_customer_id'],
+            'guest' => !$options['exclude_guest'],
+            'cold_requests' => !$options['exclude_cold'],
+            'hot_requests' => !$options['exclude_hot'],
+            'auto' => $options['auto'],
+            'paths' => $options['paths'],
+            'customer_variation' => $hasCustomerForSelectedStores,
+        ];
+    }
+
+    private function parsePositiveIntegerOption($value, string $optionName): ?int
+    {
+        if (null === $value || '' === (string) $value) {
+            return null;
+        }
+
+        $value = (string) $value;
+        if (!ctype_digit($value)
+            || (int) $value <= 0
+        ) {
+            throw new \InvalidArgumentException('--' . $optionName . ' must be a positive integer.');
+        }
+
+        return (int) $value;
+    }
+
+    private function validateGenerationStores(array $options, OutputInterface $output): bool
+    {
+        $stores = [
+            [
+                'id' => $options['store_id'],
+                'customer_id' => $options['customer_id'],
+                'store_option' => '--store-id',
+                'customer_option' => '--customer-id',
+            ],
+            [
+                'id' => $options['hyva_store_id'],
+                'customer_id' => $options['hyva_customer_id'],
+                'store_option' => '--hyva-store-id',
+                'customer_option' => '--hyva-customer-id',
+            ],
+        ];
+
+        foreach ($stores as $storeOptions) {
+            if (null === $storeOptions['id']) {
+                continue;
+            }
+
+            try {
+                $store = $this->storeManager->getStore($storeOptions['id']);
+            } catch (\Throwable $exception) {
+                throw new RuntimeException('Store does not exist: ' . $storeOptions['id'], 0, $exception);
+            }
+            if ((int) $store->getId() !== $storeOptions['id']
+                || (method_exists($store, 'isActive') && !$store->isActive())
+            ) {
+                throw new RuntimeException('Store is missing or inactive: ' . $storeOptions['id']);
+            }
+
+
+            if (null !== $storeOptions['customer_id']
+                && !$this->customerForStoreValidator->execute(
+                    $storeOptions['customer_id'],
+                    $storeOptions['id'],
+                    $storeOptions['customer_option'],
+                    $output
+                )
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param string[] $paths
+     * @param int[] $storeIds
+     * @return array<int, string[]>
+     */
+    private function getManualRequestPaths(
+        ProductsDataByPathsProvider $productsDataByPathsProvider,
+        HomepageProductIdsProvider $homepageProductIdsProvider,
+        array $paths,
+        array $storeIds,
+        int $maxUrlsPerProductType,
+        OutputInterface $output
+    ): array {
+        $requestPathsByStore = [];
+        foreach ($storeIds as $storeId) {
+            if (null === $storeId) {
+                continue;
+            }
+
+            $homepageProductIds = array_map('intval', $homepageProductIdsProvider->provide($storeId));
+            $pathsByProductType = [];
+            foreach ($paths as $path) {
+                $productTypes = $productsDataByPathsProvider->provide(
+                    $storeId,
+                    [$path],
+                    ProductsDataByPathsProvider::DATA_KEY_TYPE_ID
+                );
+                if (1 !== count($productTypes)) {
+                    throw new RuntimeException(
+                        'Could not detect exactly one supported product type for path "'
+                        . $path . '" in store ID ' . $storeId . '.'
+                    );
+                }
+
+                $productIds = array_map('intval', $productsDataByPathsProvider->provide(
+                    $storeId,
+                    [$path],
+                    ProductsDataByPathsProvider::DATA_KEY_ENTITY_ID
+                ));
+                if (array_intersect($productIds, $homepageProductIds)) {
+                    throw new RuntimeException(
+                        'Product path "' . $path . '" resolves to a product on the store homepage.'
+                    );
+                }
+
+
+                $productType = reset($productTypes);
+                $resolvedPaths = $productsDataByPathsProvider->provide(
+                    $storeId,
+                    [$path],
+                    ProductsDataByPathsProvider::DATA_KEY_REQUEST_PATH
+                );
+                if ([] === $resolvedPaths) {
+                    throw new RuntimeException(
+                        'Could not resolve product request path "' . $path . '" in store ID ' . $storeId . '.'
+                    );
+                }
+
+                $remaining = $maxUrlsPerProductType - count($pathsByProductType[$productType] ?? []);
+                if ($remaining > 0) {
+                    $pathsByProductType[$productType] = array_merge(
+                        $pathsByProductType[$productType] ?? [],
+                        array_slice($resolvedPaths, 0, $remaining)
+                    );
+                }
+            }
+
+            $requestPaths = [];
+            foreach ($pathsByProductType as $productTypePaths) {
+                $requestPaths = array_merge($requestPaths, $productTypePaths);
+            }
+            $requestPathsByStore[$storeId] = array_values(array_unique($requestPaths));
+            $output->writeln(sprintf(
+                'Resolved %d product request paths in store ID %d',
+                count($requestPathsByStore[$storeId]),
+                $storeId
+            ));
+        }
+
+        return $requestPathsByStore;
+    }
+
+    private function writeBenchmarkMetadata(string $targetsDirectory, array $metadata): void
+    {
+        $contents = sprintf(
+            "guest: %s\ncustomer: %s\ncold_requests: %s\nhot_requests: %s\n",
+            $metadata['guest'] ? 'yes' : 'no',
+            $metadata['customer'] ? 'yes' : 'no',
+            $metadata['cold_requests'] ? 'yes' : 'no',
+            $metadata['hot_requests'] ? 'yes' : 'no'
+        );
+        $metadataPath = $targetsDirectory . '/metadata.txt';
+        if (false === file_put_contents($metadataPath, $contents)) {
+            throw new RuntimeException('Failed to write benchmark metadata: ' . $metadataPath);
+        }
+    }
+
     /**
      * @return array{
      *     product_types: string[],
@@ -204,7 +715,11 @@ class GenerateTargetsFilesCommand extends Command
      *     hyva_customer_id: int|null,
      *     guest: bool,
      *     cold_requests: bool,
-     *     hot_requests: bool
+     *     hot_requests: bool,
+     *     auto?: bool,
+     *     paths?: string[],
+     *     customer_variation?: bool,
+     *     request_paths_by_store?: array<int, string[]>
      * }
      */
     private function readSamplesInfo(string $fullActionName): array
@@ -339,52 +854,59 @@ class GenerateTargetsFilesCommand extends Command
                 continue;
             }
 
-            $requestPaths = $this->fetchProductRequestPaths(
-                $autoProductsProvider,
-                $productLinkProductIdsProvider,
-                $storeId,
-                $samplesInfo['product_types'],
-                $samplesInfo['product_ids'],
-                $maxUrlsPerProductType,
-                $seed,
-                $output
-            );
+            $requestPaths = isset($samplesInfo['request_paths_by_store'][$storeId])
+                ? $samplesInfo['request_paths_by_store'][$storeId]
+                : $this->fetchProductRequestPaths(
+                    $autoProductsProvider,
+                    $productLinkProductIdsProvider,
+                    $storeId,
+                    $samplesInfo['product_types'],
+                    $samplesInfo['product_ids'],
+                    $maxUrlsPerProductType,
+                    $seed,
+                    $output
+                );
             if ([] === $requestPaths) {
                 continue;
             }
 
-            $customerCookieLine = null;
-            if ($storeId === $samplesInfo['store_id']
-                && $samplesInfo['customer_id']
-            ) {
-                $customerCookieLine = $this->obtainCustomerCookieLine(
-                    $customerCookieProvider,
-                    $store,
-                    (int) $samplesInfo['customer_id']
-                );
+            $customerId = null;
+            if ($storeId === $samplesInfo['store_id']) {
+                $customerId = $samplesInfo['customer_id'];
+            } elseif ($storeId === $samplesInfo['hyva_store_id']) {
+                $customerId = $samplesInfo['hyva_customer_id'];
             }
-            if ($storeId === $samplesInfo['hyva_store_id']
-                && $samplesInfo['hyva_customer_id']
+            if (isset($samplesInfo['customer_variation'])
+                && !$samplesInfo['customer_variation']
             ) {
+                $customerId = null;
+            }
+
+            $customerCookieLine = null;
+            if (null !== $customerId) {
                 $customerCookieLine = $this->obtainCustomerCookieLine(
                     $customerCookieProvider,
                     $store,
-                    (int) $samplesInfo['hyva_customer_id']
+                    (int) $customerId
                 );
             }
 
             foreach ($requestPaths as $requestPath) {
                 $url = $baseUrl . '/' . ltrim($requestPath, '/');
+                $separator = false === strpos($url, '?') ? '?' : '&';
                 if ($samplesInfo['guest']) {
                     $targets['guest'][] = $this->buildTargetBlock(
-                        $url . '?vegeta_bypass=' . $requestNumber,
+                        $url . $separator . 'vegeta_bypass=' . $requestNumber,
                         []
                     );
                     ++$requestNumber;
                 }
-                if ($samplesInfo['customer_id'] || $samplesInfo['hyva_customer_id']) {
+                $hasCustomerVariation = isset($samplesInfo['customer_variation'])
+                    ? $samplesInfo['customer_variation'] && null !== $customerId
+                    : ($samplesInfo['customer_id'] || $samplesInfo['hyva_customer_id']);
+                if ($hasCustomerVariation) {
                     $targets['customer'][] = $this->buildTargetBlock(
-                        $url . '?vegeta_bypass=' . $requestNumber,
+                        $url . $separator . 'vegeta_bypass=' . $requestNumber,
                         null === $customerCookieLine ? [] : [$customerCookieLine]
                     );
                     ++$requestNumber;
@@ -408,7 +930,10 @@ class GenerateTargetsFilesCommand extends Command
         array $excludeProductIds,
         int $limit,
         ?int $seed,
-        OutputInterface $output
+        OutputInterface $output,
+        array $excludeLinkProductIds = [],
+        bool $retryWithoutExclusions = true,
+        bool $collectStyleExclusions = false
     ): array {
         $requestPaths = [];
         $output->writeln(sprintf('Getting results from AutoProductsProvider in store ID %d', $storeId));
@@ -420,9 +945,10 @@ class GenerateTargetsFilesCommand extends Command
                     $productType,
                     1,
                     $seed,
-                    $excludeProductIds
+                    $excludeProductIds,
+                    $excludeLinkProductIds
                 );
-                if (!$rows) {
+                if (!$rows && $retryWithoutExclusions) {
                     $rows = $autoProductsProvider->provide(
                         $storeId,
                         $productType,
@@ -437,6 +963,14 @@ class GenerateTargetsFilesCommand extends Command
                         ));
                         continue;
                     }
+                }
+                if (!$rows) {
+                    $output->writeln(sprintf(
+                        "AutoProductsProvider returned empty result for product type '%s' in store ID %d",
+                        $productType,
+                        $storeId
+                    ));
+                    continue;
                 }
 
                 $requestPath = $rows[0]['request_path'];
@@ -458,11 +992,22 @@ class GenerateTargetsFilesCommand extends Command
 
                 $productId = $rows[0]['entity_id'];
                 $linkedProductIds = $productLinkProductIdsProvider->provide($productId);
-                $excludeProductIds = array_values(array_unique(array_merge(
-                    $excludeProductIds,
-                    [$productId],
-                    $linkedProductIds
-                )));
+                if ($collectStyleExclusions) {
+                    $excludeProductIds = array_values(array_unique(array_merge(
+                        $excludeProductIds,
+                        $linkedProductIds
+                    )));
+                    $excludeLinkProductIds = array_values(array_unique(array_merge(
+                        $excludeLinkProductIds,
+                        [$productId]
+                    )));
+                } else {
+                    $excludeProductIds = array_values(array_unique(array_merge(
+                        $excludeProductIds,
+                        [$productId],
+                        $linkedProductIds
+                    )));
+                }
             }
         }
 
