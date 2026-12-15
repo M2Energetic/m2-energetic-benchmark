@@ -8,7 +8,7 @@ Flat lists of SQL queries for a page view are parallelized, and the entire batch
 
 ## Requirements
 
-- PHP 7.1–8.5+
+- PHP 8.2–8.5+
 - Go and [Vegeta](https://github.com/tsenart/vegeta)
 
 ## Compatibility
