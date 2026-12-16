@@ -94,6 +94,7 @@ final class EnergeticBenchmarkRunner
     private $objectManager;
 
     private $debug = false;
+    private $waitAfterTrigger = false;
     private $workerMode = false;
     private $includeCustomerTargets = false;
     private $pendingSignal;
@@ -360,6 +361,11 @@ final class EnergeticBenchmarkRunner
         require_once $this->magentoRoot . '/app/bootstrap.php';
         $bootstrap = \Magento\Framework\App\Bootstrap::create(BP, $_SERVER);
         $this->objectManager = $bootstrap->getObjectManager();
+        $deploymentConfig = $this->objectManager->get(\Magento\Framework\App\DeploymentConfig::class);
+        $this->waitAfterTrigger = (bool) $deploymentConfig->get(
+            'energetic/debug/wait_after_trigger',
+            false
+        );
 
         try {
             $this->objectManager->get(\Magento\Framework\App\State::class)->setAreaCode('frontend');
@@ -1161,6 +1167,7 @@ final class EnergeticBenchmarkRunner
                         'samples' => 0,
                         'failed' => 0,
                         'best_latency_ns' => null,
+                        'best_adjusted_latency_ns' => null,
                     ];
                 }
                 if (isset($observations[$key]['rounds'][$round])) {
@@ -1189,6 +1196,10 @@ final class EnergeticBenchmarkRunner
                     || $latency < $observations[$key]['best_latency_ns']
                 ) {
                     $observations[$key]['best_latency_ns'] = $latency;
+                    $observations[$key]['best_adjusted_latency_ns'] = $this->adjustLatency(
+                        $latency,
+                        $expectedState
+                    );
                 }
             }
         } finally {
@@ -1218,6 +1229,7 @@ final class EnergeticBenchmarkRunner
         }
 
         $bestLatencyTotal = 0;
+        $bestAdjustedLatencyTotal = 0;
         $successfulTargets = 0;
         $totalSamples = 0;
         $failedSamples = 0;
@@ -1231,6 +1243,7 @@ final class EnergeticBenchmarkRunner
                 continue;
             }
             $bestLatencyTotal += $observation['best_latency_ns'];
+            $bestAdjustedLatencyTotal += $observation['best_adjusted_latency_ns'];
             $successfulTargets++;
         }
         if ($successfulTargets === 0) {
@@ -1245,11 +1258,23 @@ final class EnergeticBenchmarkRunner
 
         return [
             'mean_ms' => ($bestLatencyTotal / $successfulTargets) / 1000000,
+            'adjusted_mean_ms' => ($bestAdjustedLatencyTotal / $successfulTargets) / 1000000,
             'requests' => $totalSamples,
             'successful_targets' => $successfulTargets,
             'total_targets' => $totalTargets,
             'failed' => $failedSamples,
         ];
+    }
+
+    private function adjustLatency(int $latency, string $state): int
+    {
+        if (!$this->waitAfterTrigger
+            || $state !== 'enabled'
+        ) {
+            return $latency;
+        }
+
+        return max(0, $latency - 3000000000);
     }
 
     private function prewarmHomePages(): void
@@ -1356,8 +1381,8 @@ final class EnergeticBenchmarkRunner
             }
             echo sprintf("\n%s requests:\n", ucfirst($phase));
             $this->printMetrics('Energetic disabled', $results[$phase]['disabled']);
-            $this->printMetrics('Energetic enabled', $results[$phase]['enabled']);
-            $this->printSavings($results[$phase]['disabled'], $results[$phase]['enabled']);
+            $this->printEnabledMetrics($results[$phase]['enabled']);
+            $this->printReportedSavings($results[$phase]['disabled'], $results[$phase]['enabled']);
         }
         $disabled = $this->combine($results, 'disabled');
         $enabled = $this->combine($results, 'enabled');
@@ -1366,8 +1391,8 @@ final class EnergeticBenchmarkRunner
         ) {
             echo "\nAll measured cold + hot requests (average of per-URL fastest latencies):\n";
             $this->printMetrics('Energetic disabled', $disabled);
-            $this->printMetrics('Energetic enabled', $enabled);
-            $this->printSavings($disabled, $enabled);
+            $this->printEnabledMetrics($enabled);
+            $this->printReportedSavings($disabled, $enabled);
         }
         echo "\nRestoring modules states\n";
     }
@@ -1386,14 +1411,34 @@ final class EnergeticBenchmarkRunner
         );
     }
 
-    private function printSavings(array $disabled, array $enabled): void
+    private function printEnabledMetrics(array $metrics): void
     {
-        echo sprintf("  Average latency saved: %+.3f ms/request\n", $disabled['mean_ms'] - $enabled['mean_ms']);
+        if (!$this->waitAfterTrigger) {
+            $this->printMetrics('Energetic enabled', $metrics);
+            return;
+        }
+
+        $this->printMetrics('Energetic enabled (measured)', $metrics);
+        $adjustedMetrics = $metrics;
+        $adjustedMetrics['mean_ms'] = $metrics['adjusted_mean_ms'];
+        $this->printMetrics('Energetic enabled (adjusted for wait_after_trigger)', $adjustedMetrics);
+    }
+
+    private function printReportedSavings(array $disabled, array $enabled): void
+    {
+        $enabledMean = $this->waitAfterTrigger
+            ? $enabled['adjusted_mean_ms']
+            : $enabled['mean_ms'];
+        $label = $this->waitAfterTrigger
+            ? 'Average latency saved (adjusted)'
+            : 'Average latency saved';
+        echo sprintf("  %s: %+.3f ms/request\n", $label, $disabled['mean_ms'] - $enabledMean);
     }
 
     private function combine(array $results, string $state): ?array
     {
         $latency = 0.0;
+        $adjustedLatency = 0.0;
         $requests = 0;
         $successfulTargets = 0;
         $totalTargets = 0;
@@ -1404,6 +1449,7 @@ final class EnergeticBenchmarkRunner
             }
             $metrics = $results[$phase][$state];
             $latency += $metrics['mean_ms'] * $metrics['successful_targets'];
+            $adjustedLatency += $metrics['adjusted_mean_ms'] * $metrics['successful_targets'];
             $requests += $metrics['requests'];
             $successfulTargets += $metrics['successful_targets'];
             $totalTargets += $metrics['total_targets'];
@@ -1414,6 +1460,7 @@ final class EnergeticBenchmarkRunner
         }
         return [
             'mean_ms' => $latency / $successfulTargets,
+            'adjusted_mean_ms' => $adjustedLatency / $successfulTargets,
             'requests' => $requests,
             'successful_targets' => $successfulTargets,
             'total_targets' => $totalTargets,

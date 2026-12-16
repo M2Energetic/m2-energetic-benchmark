@@ -174,7 +174,13 @@ namespace Magento\Framework\App {
         public function getObjectManager() { return new \BenchmarkObjectManager(); }
     }
     class State { public function setAreaCode($area) {} }
-    class DeploymentConfig {}
+    class DeploymentConfig
+    {
+        public function get($key, $defaultValue = null)
+        {
+            return getenv('BENCHMARK_WAIT_AFTER_TRIGGER') === '1' ? 1 : $defaultValue;
+        }
+    }
 }
 namespace Magento\Framework\Exception {
     class LocalizedException extends \Exception {}
@@ -204,6 +210,7 @@ namespace {
         public function get($type)
         {
             if ($type === \Magento\Framework\App\State::class) return new \Magento\Framework\App\State();
+            if (substr($type, -16) === 'DeploymentConfig') return new $type();
             if ($type === \Magento\Store\Model\StoreManagerInterface::class) return new \Magento\Store\Model\StoreManagerInterface();
             throw new \RuntimeException('Unexpected dependency: ' . $type);
         }
@@ -283,7 +290,8 @@ if ($command === 'encode') {
             echo json_encode([
                 'method' => $record['method'],
                 'url' => $record['url'],
-                'latency' => $baseLatency + $round * 10000000,
+                'latency' => $baseLatency + $round * 10000000
+                    + ($state === 'enabled' && getenv('BENCHMARK_WAIT_AFTER_TRIGGER') === '1' ? 3000000000 : 0),
                 'code' => $round === 1 ? 500 : 200,
                 'error' => $round === 1 ? 'injected failure' : '',
                 'attack' => $attack['name'],
@@ -317,7 +325,8 @@ function runBenchmarkFixture(
     bool $blockDiCompile = false,
     bool $blockBenchmark = false,
     bool $failDiCompileRmdirOnce = false,
-    bool $failDiCompileRmdirAlways = false
+    bool $failDiCompileRmdirAlways = false,
+    bool $waitAfterTrigger = false
 ): array
 {
     $environment = [
@@ -331,6 +340,7 @@ function runBenchmarkFixture(
         'BLOCK_BENCHMARK' => $blockBenchmark ? '1' : '0',
         'FAIL_DI_COMPILE_RMDIR_ONCE' => $failDiCompileRmdirOnce ? '1' : '0',
         'FAIL_DI_COMPILE_RMDIR_ALWAYS' => $failDiCompileRmdirAlways ? '1' : '0',
+        'BENCHMARK_WAIT_AFTER_TRIGGER' => $waitAfterTrigger ? '1' : '0',
     ];
     $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($runner)
         . ($debug ? ' --debug' : '')
@@ -440,6 +450,52 @@ try {
     assertBenchmark(file_get_contents($root . '/var/energetic/benchmark/targets_guest.txt') === $targets, 'Targets were modified.');
     foreach (['Cold requests:', 'Hot requests:', 'All measured cold + hot requests', 'Average latency saved: +100.000 ms/request', 'Average latency saved: +50.000 ms/request', 'Average latency saved: +75.000 ms/request', 'fastest-per-URL mean'] as $expected) {
         assertBenchmark(strpos($output, $expected) !== false, 'Missing summary field: ' . $expected);
+    }
+    $waitAfterTriggerFixture = $fixture . '-wait-after-trigger';
+    $waitAfterTriggerBin = $waitAfterTriggerFixture . '/bin';
+    $waitAfterTriggerLog = $waitAfterTriggerFixture . '/commands.log';
+    $waitAfterTriggerRoot = prepareBenchmarkFixture(
+        $waitAfterTriggerFixture,
+        $waitAfterTriggerBin,
+        $waitAfterTriggerLog
+    );
+    [$waitAfterTriggerCode, $waitAfterTriggerOutput] = runBenchmarkFixture(
+        $runner,
+        $waitAfterTriggerRoot,
+        $waitAfterTriggerBin,
+        $waitAfterTriggerLog,
+        false,
+        false,
+        false,
+        null,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        false,
+        true
+    );
+    assertBenchmark(
+        $waitAfterTriggerCode === 0,
+        'Benchmark failed with wait_after_trigger enabled: ' . $waitAfterTriggerOutput
+    );
+    foreach ([
+        'Energetic enabled (measured): fastest-per-URL mean across 10 rounds 3220.000 ms/request',
+        'Energetic enabled (adjusted for wait_after_trigger): fastest-per-URL mean across 10 rounds 220.000 ms/request',
+        'Average latency saved (adjusted): +100.000 ms/request',
+        'Energetic enabled (measured): fastest-per-URL mean across 10 rounds 3120.000 ms/request',
+        'Energetic enabled (adjusted for wait_after_trigger): fastest-per-URL mean across 10 rounds 120.000 ms/request',
+        'Average latency saved (adjusted): +50.000 ms/request',
+        'Energetic enabled (measured): fastest-per-URL mean across 10 rounds 3170.000 ms/request',
+        'Energetic enabled (adjusted for wait_after_trigger): fastest-per-URL mean across 10 rounds 170.000 ms/request',
+        'Average latency saved (adjusted): +75.000 ms/request',
+    ] as $expected) {
+        assertBenchmark(
+            strpos($waitAfterTriggerOutput, $expected) !== false,
+            'Missing wait_after_trigger-adjusted summary field: ' . $expected
+        );
     }
     foreach ([
         'Cold benchmark with Energetic disabled',
