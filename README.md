@@ -80,3 +80,9 @@ On macOS, install Vegeta with Homebrew:
 ```bash
 brew install vegeta
 ```
+
+## Questions And Answers
+
+1. I have the query cache enabled in the database, but I don't see any performance improvement in the benchmark.
+
+The query cache is invalidated whenever a table is written to, which can happen frequently in production. Also, if you use Galera in production, the query cache cannot be enabled there. With high concurrency, the query cache can even reduce overall system performance due to lock contention. Disabling the query cache is recommended when running the benchmark locally.
