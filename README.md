@@ -2,9 +2,9 @@
 
 ![Magento 2 Energetic](media/M2Energetic.png)
 
-Magento 2 optimization operating at the SQL level.
+Magento 2 preloader optimization operating at the SQL level.
 
-Flat lists of SQL queries for a page view are parallelized, and the entire batch of parallelized queries is executed at the beginning of the request.
+Flat lists of SQL queries for a page view are templated, and the entire batch of parallelized queries is executed at the beginning of the request.
 
 ## Requirements
 
@@ -83,6 +83,6 @@ brew install vegeta
 
 ## Questions And Answers
 
-1. I have the query cache enabled in the database, but I don't see any performance improvement in the benchmark.
+1. I have the query cache enabled in the database and I don't see any performance improvement in the benchmark.
 
-The query cache is invalidated whenever a table is written to, which can happen frequently in production. Also, if you use Galera in production, the query cache cannot be enabled there. With high concurrency, the query cache can even reduce overall system performance due to lock contention. Disabling the query cache is recommended when running the benchmark locally.
+The DB query cache is invalidated whenever a table is written to, which can happen frequently in production. Also, if you use Galera in production, the query cache cannot be enabled there. With high concurrency, the query cache can even reduce overall system performance due to lock contention. Disabling the query cache is recommended when running the benchmark locally.
