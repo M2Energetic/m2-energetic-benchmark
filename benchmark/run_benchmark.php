@@ -16,8 +16,8 @@ if (in_array('--help', $argv, true)
     echo "--repeats N sets the measurement rounds per phase and state (default: 10).\n";
     echo "--include-customer-targets opts in to targets_customer.txt (default: excluded).\n";
     echo "This script uses existing var/energetic/benchmark target files according to samples.txt;\n";
-    echo "it never generates or modifies them. It toggles PCODE_M2Energetic and the optional\n";
-    echo "PCODE_M2EnergeticCollector module, compiles DI after actual changes, and restores\n";
+    echo "it never generates or modifies them. It toggles Energetic_M2Energetic and the optional\n";
+    echo "Energetic_M2EnergeticCollector module, compiles DI after actual changes, and restores\n";
     echo "the original module states.\n";
     exit(0);
 }
@@ -620,15 +620,15 @@ final class EnergeticBenchmarkRunner
 
     private function readModuleEnabled(): bool
     {
-        $enabled = $this->readOptionalModuleEnabled('PCODE_M2Energetic');
+        $enabled = $this->readOptionalModuleEnabled('Energetic_M2Energetic');
         if ($enabled === null) {
-            throw new RuntimeException('PCODE_M2Energetic module does not exist.');
+            throw new RuntimeException('Energetic_M2Energetic module does not exist.');
         }
 
         return $enabled;
     }
 
-    private function readOptionalModuleEnabled(string $moduleName = 'PCODE_M2EnergeticCollector'): ?bool
+    private function readOptionalModuleEnabled(string $moduleName = 'Energetic_M2EnergeticCollector'): ?bool
     {
         $output = $this->executeCommand(
             [PHP_BINARY, $this->magentoRoot . '/bin/magento', 'module:status', $moduleName, '--no-ansi'],
@@ -693,8 +693,8 @@ final class EnergeticBenchmarkRunner
         }
 
         $changed = $this->executeCommandAllowNoModuleChanges(
-            [PHP_BINARY, $this->magentoRoot . '/bin/magento', $action, 'PCODE_M2Energetic'],
-            'Could not run Magento ' . $action . ' for PCODE_M2Energetic.'
+            [PHP_BINARY, $this->magentoRoot . '/bin/magento', $action, 'Energetic_M2Energetic'],
+            'Could not run Magento ' . $action . ' for Energetic_M2Energetic.'
         );
         if ($this->readModuleEnabled() !== $enabled) {
             throw new RuntimeException('Magento module status does not match the requested state.');
@@ -712,7 +712,7 @@ final class EnergeticBenchmarkRunner
 
         $action = $enabled ? 'module:enable' : 'module:disable';
         $this->executeCommandIgnoringResultCode(
-            [PHP_BINARY, $this->magentoRoot . '/bin/magento', $action, 'PCODE_M2EnergeticCollector']
+            [PHP_BINARY, $this->magentoRoot . '/bin/magento', $action, 'Energetic_M2EnergeticCollector']
         );
 
         if ($currentState === null) {
@@ -723,7 +723,7 @@ final class EnergeticBenchmarkRunner
         if ($newState === null
             || $newState !== $enabled
         ) {
-            throw new RuntimeException('PCODE_M2EnergeticCollector module status does not match the requested state.');
+            throw new RuntimeException('Energetic_M2EnergeticCollector module status does not match the requested state.');
         }
 
         return true;

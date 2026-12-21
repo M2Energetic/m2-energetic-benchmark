@@ -3,7 +3,7 @@
     <type name="Magento\Framework\Console\CommandList">
         <arguments>
             <argument name="commands" xsi:type="array">
-                <item name="PCODE_M2EnergeticBenchmark::generate_targets" xsi:type="object">PCODE\M2EnergeticBenchmark\Console\Command\GenerateTargetsFilesCommand</item>
+                <item name="Energetic_M2EnergeticBenchmark::generate_targets" xsi:type="object">Energetic\M2EnergeticBenchmark\Console\Command\GenerateTargetsFilesCommand</item>
             </argument>
         </arguments>
     </type>

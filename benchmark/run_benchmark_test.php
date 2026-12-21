@@ -46,7 +46,7 @@ function prepareBenchmarkFixture(
         $root . '/app/etc/env.php',
         "<?php\n// original bytes\nreturn ['crypt' => ['key' => 'fixture'], 'energetic' => ['enabled' => 1, 'keep' => 'value']];\n"
     );
-    file_put_contents($root . '/app/etc/config.php', "<?php return ['modules' => ['PCODE_M2Energetic' => 1, 'PCODE_M2EnergeticCollector' => 1]];\n");
+    file_put_contents($root . '/app/etc/config.php', "<?php return ['modules' => ['Energetic_M2Energetic' => 1, 'Energetic_M2EnergeticCollector' => 1]];\n");
     file_put_contents(
         $root . '/var/energetic/samples/catalog_product_view/samples.txt',
         "guest: yes\ncustomer: no\ncold_requests: yes\nhot_requests: yes\n"
@@ -61,8 +61,8 @@ function prepareBenchmarkFixture(
     );
     file_put_contents(
         $root . '/app/etc/config.php.state',
-        'PCODE_M2ENERGETIC_ENABLED=' . ($initialModuleEnabled ? '1' : '0') . PHP_EOL
-        . 'PCODE_M2ENERGETICCOLLECTOR_ENABLED=' . ($initialModuleEnabled ? '1' : '0') . PHP_EOL
+        'ENERGETIC_M2ENERGETIC_ENABLED=' . ($initialModuleEnabled ? '1' : '0') . PHP_EOL
+        . 'ENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=' . ($initialModuleEnabled ? '1' : '0') . PHP_EOL
     );
     if ($collectorModuleExists) {
         file_put_contents($root . '/app/etc/collector-module-exists', '1');
@@ -80,8 +80,8 @@ file_put_contents(
 );
 $statePath = getenv('MAGE_ROOT') . '/app/etc/config.php.state';
 if ($command === 'module:status') {
-    if ($module === 'PCODE_M2EnergeticCollector' && !is_file(getenv('MAGE_ROOT') . '/app/etc/collector-module-exists')) {
-        echo "PCODE_M2EnergeticCollector : Module does not exist\n";
+    if ($module === 'Energetic_M2EnergeticCollector' && !is_file(getenv('MAGE_ROOT') . '/app/etc/collector-module-exists')) {
+        echo "Energetic_M2EnergeticCollector : Module does not exist\n";
         exit(0);
     }
     $state = file_get_contents($statePath);
@@ -91,11 +91,11 @@ if ($command === 'module:status') {
         ? $module . " : Module is enabled\n"
         : $module . " : Module is disabled\n";
 } elseif ($command === 'module:disable' || $command === 'module:enable') {
-    if ($module === 'PCODE_M2EnergeticCollector' && !is_file(getenv('MAGE_ROOT') . '/app/etc/collector-module-exists')) {
-        echo "Unknown module(s): 'PCODE_M2EnergeticCollector'\n";
+    if ($module === 'Energetic_M2EnergeticCollector' && !is_file(getenv('MAGE_ROOT') . '/app/etc/collector-module-exists')) {
+        echo "Unknown module(s): 'Energetic_M2EnergeticCollector'\n";
         exit(1);
     }
-    if ($command === 'module:disable' && $module === 'PCODE_M2Energetic' && getenv('FAIL_MODULE_DISABLE') === '1') {
+    if ($command === 'module:disable' && $module === 'Energetic_M2Energetic' && getenv('FAIL_MODULE_DISABLE') === '1') {
         fwrite(STDERR, "Injected module:disable failure detail\n");
         exit(2);
     }
@@ -554,31 +554,31 @@ try {
         'Disabled benchmark metadata groups must not run stale customer targets.'
     );
     assertBenchmark(strpos($output, 'measured samples 20; failed samples 2') !== false, 'Each target was not measured exactly ten times per phase.');
-    assertBenchmark(strpos($commands, 'magento module:status PCODE_M2Energetic --no-ansi') !== false, 'Module status was not read.');
-    assertBenchmark(strpos($commands, 'magento module:disable PCODE_M2Energetic') !== false, 'Energetic disable command missing.');
-    assertBenchmark(strpos($commands, 'magento module:enable PCODE_M2Energetic') !== false, 'Energetic enable command missing.');
+    assertBenchmark(strpos($commands, 'magento module:status Energetic_M2Energetic --no-ansi') !== false, 'Module status was not read.');
+    assertBenchmark(strpos($commands, 'magento module:disable Energetic_M2Energetic') !== false, 'Energetic disable command missing.');
+    assertBenchmark(strpos($commands, 'magento module:enable Energetic_M2Energetic') !== false, 'Energetic enable command missing.');
     assertBenchmark(substr_count($commands, 'magento setup:di:compile') === 4, 'Expected one DI compile after each batch of module-state changes.');
     $commandLines = array_values(array_filter(array_map('trim', explode("\n", $commands))));
     $stateChangeCommands = array_values(array_filter(
         $commandLines,
         static function (string $commandLine): bool {
-            return preg_match('/^magento module:(enable|disable) PCODE_M2Energetic(?:Collector)?$/', $commandLine)
+            return preg_match('/^magento module:(enable|disable) Energetic_M2Energetic(?:Collector)?$/', $commandLine)
                 || $commandLine === 'magento setup:di:compile';
         }
     ));
     assertBenchmark(
         $stateChangeCommands === [
-            'magento module:disable PCODE_M2EnergeticCollector',
-            'magento module:disable PCODE_M2Energetic',
+            'magento module:disable Energetic_M2EnergeticCollector',
+            'magento module:disable Energetic_M2Energetic',
             'magento setup:di:compile',
-            'magento module:enable PCODE_M2Energetic',
-            'magento module:enable PCODE_M2EnergeticCollector',
+            'magento module:enable Energetic_M2Energetic',
+            'magento module:enable Energetic_M2EnergeticCollector',
             'magento setup:di:compile',
-            'magento module:disable PCODE_M2EnergeticCollector',
-            'magento module:disable PCODE_M2Energetic',
+            'magento module:disable Energetic_M2EnergeticCollector',
+            'magento module:disable Energetic_M2Energetic',
             'magento setup:di:compile',
-            'magento module:enable PCODE_M2Energetic',
-            'magento module:enable PCODE_M2EnergeticCollector',
+            'magento module:enable Energetic_M2Energetic',
+            'magento module:enable Energetic_M2EnergeticCollector',
             'magento setup:di:compile',
         ],
         'DI must compile once after all state changes in each benchmark/recovery transition.'
@@ -586,7 +586,7 @@ try {
     assertBenchmark(strpos($output, 'Executing ') === false, 'Debug command output appeared without --debug.');
     assertBenchmark(
         file_get_contents($root . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=1\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=1\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'Original module states were not restored.'
     );
 
@@ -722,7 +722,7 @@ try {
     );
     assertBenchmark(
         file_get_contents($diCompileFailureRoot . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=1\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=1\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'Original module states were not restored after setup:di:compile failure.'
     );
 
@@ -761,7 +761,7 @@ try {
     );
     assertBenchmark(
         file_get_contents($diCompileRmdirRoot . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=1\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=1\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'Original module states were not restored after transient DI compile retry.'
     );
     assertBenchmark(
@@ -809,7 +809,7 @@ try {
     );
     assertBenchmark(
         file_get_contents($diCompileRmdirPersistentRoot . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=1\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=1\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'Original module states were not restored after the retry also failed.'
     );
 
@@ -833,12 +833,12 @@ try {
     );
     assertBenchmark($missingCollectorCode === 0, 'Benchmark failed when optional Collector module is absent: ' . $missingCollectorOutput);
     $missingCollectorCommands = file_get_contents($missingCollectorLog);
-    assertBenchmark(strpos($missingCollectorCommands, 'magento module:disable PCODE_M2EnergeticCollector') !== false, 'Optional Collector disable was not attempted.');
-    assertBenchmark(strpos($missingCollectorCommands, 'magento module:enable PCODE_M2EnergeticCollector') !== false, 'Optional Collector enable was not attempted.');
+    assertBenchmark(strpos($missingCollectorCommands, 'magento module:disable Energetic_M2EnergeticCollector') !== false, 'Optional Collector disable was not attempted.');
+    assertBenchmark(strpos($missingCollectorCommands, 'magento module:enable Energetic_M2EnergeticCollector') !== false, 'Optional Collector enable was not attempted.');
     assertBenchmark(substr_count($missingCollectorCommands, 'magento setup:di:compile') === 4, 'Absent Collector module should not trigger DI compiles.');
     assertBenchmark(
         file_get_contents($missingCollectorRoot . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=1\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=1\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'Original required module state was not restored when Collector is absent.'
     );
 
@@ -856,11 +856,11 @@ try {
     }
     assertBenchmark(strpos($debugOutput, 'PROGRESS ') === false, 'Debug output unexpectedly included the progress bar.');
     assertBenchmark(
-        preg_match('/^Executing .*module:disable.*PCODE_M2Energetic/m', $debugOutput) === 1,
+        preg_match('/^Executing .*module:disable.*Energetic_M2Energetic/m', $debugOutput) === 1,
         'Debug command start output for module-state changes is missing.'
     );
     assertBenchmark(
-        preg_match('/^Finished .*module:disable.*PCODE_M2Energetic/m', $debugOutput) === 1,
+        preg_match('/^Finished .*module:disable.*Energetic_M2Energetic/m', $debugOutput) === 1,
         'Debug command completion output for module-state changes is missing.'
     );
 
@@ -946,7 +946,7 @@ try {
     assertBenchmark($disabledCode === 0, 'Benchmark failed with Energetic initially disabled: ' . $disabledOutput);
     assertBenchmark(
         file_get_contents($disabledRoot . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=0\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=0\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=0\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=0\n",
         'Initially disabled module states were not restored.'
     );
 
@@ -974,7 +974,7 @@ try {
     assertBenchmark($interruptCode !== 0, 'SIGINT did not stop the benchmark.');
     assertBenchmark(
         file_get_contents($interruptRoot . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=1\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=1\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'SIGINT did not restore the original module states.'
     );
     assertBenchmark(
@@ -1013,7 +1013,7 @@ try {
     assertBenchmark($compileInterruptCode !== 0, 'SIGINT during DI compilation did not stop the benchmark.');
     assertBenchmark(
         file_get_contents($compileInterruptRoot . '/app/etc/config.php.state')
-            === "PCODE_M2ENERGETIC_ENABLED=1\nPCODE_M2ENERGETICCOLLECTOR_ENABLED=1\n",
+            === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'SIGINT during DI compilation did not restore the original module states.'
     );
     assertBenchmark(

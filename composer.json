@@ -1,13 +1,13 @@
 {
-    "name": "pcode/m2-energetic-benchmark",
-    "description": "PCODE Magento 2 Energetic Benchmark",
+    "name": "energetic/m2-energetic-benchmark",
+    "description": "Magento 2 Energetic Benchmark",
     "type": "magento2-component",
     "license": [
         "MIT"
     ],
     "require": {
         "php": ">=7.1",
-        "pcode/m2-energetic-collector": "^1.0"
+        "energetic/m2-energetic-collector": "^1.0"
     },
     "require-dev": {
         "phpunit/phpunit": ">=6.2.0 <13.0.0"
@@ -20,7 +20,7 @@
             "src/registration.php"
         ],
         "psr-4": {
-            "PCODE\\M2EnergeticBenchmark\\": "src/"
+            "Energetic\\M2EnergeticBenchmark\\": "src/"
         }
     }
 }

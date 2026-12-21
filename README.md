@@ -24,8 +24,8 @@ Flat lists of SQL queries for a page view are templated, and the entire batch of
 From your Magento root directory, run:
 
 ```bash
-composer require pcode/m2-energetic-benchmark
-bin/magento module:enable PCODE_M2EnergeticBenchmark
+composer require energetic/m2-energetic-benchmark
+bin/magento module:enable Energetic_M2EnergeticBenchmark
 bin/magento setup:upgrade
 bin/magento cache:flush
 ```
@@ -55,7 +55,7 @@ bin/magento energetic-benchmark:generate-targets 3 --use-samples
 ```
 
 ```bash
-php vendor/pcode/m2-energetic-benchmark/benchmark/run_benchmark.php
+php vendor/energetic/m2-energetic-benchmark/benchmark/run_benchmark.php
 ```
 
 The benchmark requires the Vegeta CLI (`attack`, `report`, and `encode`) and system `curl`. To install that pinned release on Linux x86_64 into `~/.local/bin`:
