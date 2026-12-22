@@ -1,6 +1,6 @@
 {
     "name": "energetic/m2-energetic-benchmark",
-    "description": "Magento 2 Energetic Benchmark",
+    "description": "Magento 2 preloader optimization operating at the SQL level. Flat lists of SQL queries for a page view are templated, and the entire batch of parallelized queries is executed at the beginning of the request.",
     "type": "magento2-component",
     "license": [
         "MIT"
