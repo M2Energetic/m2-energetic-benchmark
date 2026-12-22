@@ -12,6 +12,7 @@ $log = $fixture . '/commands.log';
 $runnerToInterrupt = null;
 $fixtureToInterrupt = null;
 $processToInterrupt = null;
+$schedulerProcessesToStop = [];
 
 function assertBenchmark(bool $condition, string $message): void
 {
@@ -34,7 +35,9 @@ function prepareBenchmarkFixture(
         $root . '/app/etc',
         $root . '/var/energetic/samples/catalog_product_view',
         $root . '/var/energetic/benchmark',
+        $root . '/var/energetic/scheduler',
         $root . '/bin',
+        $root . '/vendor/energetic/m2-energetic/bin',
         $bin,
     ] as $directory) {
         if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
@@ -44,7 +47,16 @@ function prepareBenchmarkFixture(
 
     file_put_contents(
         $root . '/app/etc/env.php',
-        "<?php\n// original bytes\nreturn ['crypt' => ['key' => 'fixture'], 'energetic' => ['enabled' => 1, 'keep' => 'value']];\n"
+        "<?php\n// original bytes\nreturn ['crypt' => ['key' => 'fixture'], 'energetic' => ['enabled' => 1, 'keep' => 'value', 'debug' => ['wait_after_trigger' => 1]]];\n"
+    );
+    file_put_contents(
+        $root . '/var/energetic/scheduler/test-port',
+        (string) allocateBenchmarkSchedulerPort()
+    );
+    $schedulerPort = readBenchmarkSchedulerPort($root);
+    file_put_contents(
+        $root . '/var/energetic/scheduler/config.toml',
+        'tcp_listen_addr = "127.0.0.1:' . $schedulerPort . '"' . PHP_EOL
     );
     file_put_contents($root . '/app/etc/config.php', "<?php return ['modules' => ['Energetic_M2Energetic' => 1, 'Energetic_M2EnergeticCollector' => 1]];\n");
     file_put_contents(
@@ -78,6 +90,17 @@ file_put_contents(
     'magento ' . implode(' ', $arguments) . PHP_EOL,
     FILE_APPEND
 );
+$cronLock = @fopen(getenv('MAGE_ROOT') . '/var/energetic/scheduler/cron.lock', 'c');
+if (false === $cronLock || flock($cronLock, LOCK_EX | LOCK_NB)) {
+    if (is_resource($cronLock)) {
+        flock($cronLock, LOCK_UN);
+        fclose($cronLock);
+    }
+    fwrite(STDERR, "Benchmark did not hold the Energetic scheduler cron lock.\n");
+    exit(21);
+}
+fclose($cronLock);
+file_put_contents(getenv('BENCHMARK_LOG'), "cron-lock-held=yes\n", FILE_APPEND);
 $statePath = getenv('MAGE_ROOT') . '/app/etc/config.php.state';
 if ($command === 'module:status') {
     if ($module === 'Energetic_M2EnergeticCollector' && !is_file(getenv('MAGE_ROOT') . '/app/etc/collector-module-exists')) {
@@ -148,6 +171,47 @@ PHP;
     chmod($root . '/bin/magento', 0700);
     file_put_contents($log, '');
 
+    $schedulerWorker = <<<'PHP'
+<?php
+$root = getenv('MAGE_ROOT');
+$directory = $root . '/var/energetic/scheduler';
+$lock = fopen($directory . '/process.lock', 'c');
+if (false === $lock || !flock($lock, LOCK_EX | LOCK_NB)) exit(1);
+$server = @stream_socket_server('tcp://127.0.0.1:' . getenv('BENCHMARK_SCHEDULER_PORT'));
+if (false === $server) exit(2);
+file_put_contents($directory . '/process.pid', getmypid() . PHP_EOL, LOCK_EX);
+file_put_contents(getenv('BENCHMARK_LOG'), "scheduler-started\n", FILE_APPEND);
+pcntl_async_signals(true);
+pcntl_signal(SIGTERM, static function () use ($server, $directory) {
+    @unlink($directory . '/process.pid');
+    file_put_contents(getenv('BENCHMARK_LOG'), "scheduler-stopped\n", FILE_APPEND);
+    fclose($server);
+    exit(0);
+});
+while (true) {
+    $connection = @stream_socket_accept($server, 0.1);
+    if (is_resource($connection)) fclose($connection);
+}
+PHP;
+    file_put_contents(
+        $root . '/vendor/energetic/m2-energetic/bin/m2energetic-scheduler-worker.php',
+        $schedulerWorker
+    );
+    $schedulerWrapper = <<<'PHP'
+#!/usr/bin/env php
+<?php
+$root = getenv('MAGE_ROOT');
+$worker = $root . '/vendor/energetic/m2-energetic/bin/m2energetic-scheduler-worker.php';
+$command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($worker) . ' >/dev/null 2>&1 &';
+exec($command);
+usleep(20000);
+PHP;
+    file_put_contents(
+        $root . '/vendor/energetic/m2-energetic/bin/m2energetic-scheduler',
+        $schedulerWrapper
+    );
+    chmod($root . '/vendor/energetic/m2-energetic/bin/m2energetic-scheduler', 0700);
+
     $bootstrap = <<<'PHP'
 <?php
 namespace Symfony\Component\Console\Output {
@@ -178,7 +242,10 @@ namespace Magento\Framework\App {
     {
         public function get($key, $defaultValue = null)
         {
-            return getenv('BENCHMARK_WAIT_AFTER_TRIGGER') === '1' ? 1 : $defaultValue;
+            if ($key === 'energetic/trigger/host') return '127.0.0.1';
+            if ($key === 'energetic/tcp/port') return (int) getenv('BENCHMARK_SCHEDULER_PORT');
+            if ($key === 'energetic/debug/wait_after_trigger') return getenv('BENCHMARK_WAIT_AFTER_TRIGGER') === '1' ? 1 : $defaultValue;
+            return $defaultValue;
         }
     }
 }
@@ -254,6 +321,15 @@ foreach ($args as $arg) {
     }
 }
 if ($command === 'attack') {
+    $cronLock = fopen(getenv('MAGE_ROOT') . '/var/energetic/scheduler/cron.lock', 'c');
+    $cronLockAcquired = flock($cronLock, LOCK_EX | LOCK_NB);
+    if ($cronLockAcquired) {
+        flock($cronLock, LOCK_UN);
+        fclose($cronLock);
+        exit(24);
+    }
+    fclose($cronLock);
+    file_put_contents(getenv('BENCHMARK_LOG'), "cron-lock-held-during-attack=yes\n", FILE_APPEND);
     if (getenv('BLOCK_BENCHMARK') === '1') {
         file_put_contents(getenv('MAGE_ROOT') . '/app/etc/benchmark-started', '1');
         while (!is_file(getenv('MAGE_ROOT') . '/app/etc/benchmark-continue')) {
@@ -262,6 +338,20 @@ if ($command === 'attack') {
     }
     if (getenv('FAIL_ATTACK') === '1' && strpos($options['-name'] ?? '', 'cold-disabled') === 0) exit(17);
     if (!isset($options['-name'], $options['-targets'], $options['-output'], $options['-duration'])) exit(18);
+    $schedulerEnabled = strpos($options['-name'], 'enabled') !== false;
+    $schedulerLock = fopen(getenv('MAGE_ROOT') . '/var/energetic/scheduler/process.lock', 'c');
+    $lockAcquired = flock($schedulerLock, LOCK_EX | LOCK_NB);
+    if ($schedulerEnabled) {
+        $pidFile = getenv('MAGE_ROOT') . '/var/energetic/scheduler/process.pid';
+        $port = (int) getenv('BENCHMARK_SCHEDULER_PORT');
+        $socket = @stream_socket_client('tcp://127.0.0.1:' . $port, $errorCode, $errorMessage, 1);
+        if ($lockAcquired || !is_file($pidFile) || false === $socket) exit(22);
+        fclose($socket);
+    } elseif (!$lockAcquired || is_file(getenv('MAGE_ROOT') . '/var/energetic/scheduler/process.pid')) {
+        exit(23);
+    }
+    if ($lockAcquired) flock($schedulerLock, LOCK_UN);
+    fclose($schedulerLock);
     preg_match_all('~^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(https?://\S+)~m', file_get_contents($options['-targets']), $matches, PREG_SET_ORDER);
     file_put_contents(getenv('BENCHMARK_LOG'), 'vegeta target-count=' . count($matches) . PHP_EOL, FILE_APPEND);
     preg_match_all('/^[A-Za-z0-9-]+:\s*.*$/m', file_get_contents($options['-targets']), $headers);
@@ -310,6 +400,109 @@ PHP;
     return $root;
 }
 
+function allocateBenchmarkSchedulerPort(): int
+{
+    $socket = stream_socket_server('tcp://127.0.0.1:0');
+    if (false === $socket) {
+        throw new RuntimeException('Could not allocate a local scheduler test port.');
+    }
+    $address = stream_socket_get_name($socket, false);
+    fclose($socket);
+    $separator = strrpos((string) $address, ':');
+    if ($separator === false) {
+        throw new RuntimeException('Could not read the allocated scheduler test port.');
+    }
+    return (int) substr($address, $separator + 1);
+}
+
+function readBenchmarkSchedulerPort(string $root): int
+{
+    $port = file_get_contents($root . '/var/energetic/scheduler/test-port');
+    if (false === $port || !ctype_digit(trim($port))) {
+        throw new RuntimeException('Benchmark fixture scheduler port is invalid.');
+    }
+    return (int) trim($port);
+}
+
+function startBenchmarkFixtureScheduler(string $root, string $log)
+{
+    $worker = $root . '/vendor/energetic/m2-energetic/bin/m2energetic-scheduler-worker.php';
+    $port = readBenchmarkSchedulerPort($root);
+    $command = sprintf(
+        'MAGE_ROOT=%s BENCHMARK_SCHEDULER_PORT=%s BENCHMARK_LOG=%s %s %s >/dev/null 2>&1 &',
+        escapeshellarg($root),
+        escapeshellarg((string) $port),
+        escapeshellarg($log),
+        escapeshellarg(PHP_BINARY),
+        escapeshellarg($worker)
+    );
+    exec($command);
+
+    for ($attempt = 0; $attempt < 100; $attempt++) {
+        if (is_file($root . '/var/energetic/scheduler/process.pid')) {
+            $pid = readBenchmarkSchedulerPid($root);
+            $socket = @stream_socket_client(
+                'tcp://127.0.0.1:' . $port,
+                $errorCode,
+                $errorMessage,
+                0.1
+            );
+            if (is_resource($socket)) {
+                fclose($socket);
+                return $root;
+            }
+        }
+        usleep(10000);
+    }
+
+    if (is_file($root . '/var/energetic/scheduler/process.pid')) {
+        $pid = readBenchmarkSchedulerPid($root);
+        if (function_exists('posix_kill')) {
+            @posix_kill($pid, SIGTERM);
+        }
+    }
+    throw new RuntimeException('Scheduler fixture did not become ready.');
+}
+
+function readBenchmarkSchedulerPid(string $root): int
+{
+    $pid = file_get_contents($root . '/var/energetic/scheduler/process.pid');
+    if (false === $pid || !ctype_digit(trim($pid))) {
+        throw new RuntimeException('Benchmark fixture scheduler PID is invalid.');
+    }
+    return (int) trim($pid);
+}
+
+function stopBenchmarkFixtureScheduler(string $root): void
+{
+    $pidFile = $root . '/var/energetic/scheduler/process.pid';
+    $pid = is_file($pidFile) ? readBenchmarkSchedulerPid($root) : null;
+    if ($pid === null) {
+        return;
+    }
+    if (function_exists('posix_kill') && $pid > 0) {
+        @posix_kill($pid, SIGTERM);
+    }
+    for ($attempt = 0; $attempt < 100; $attempt++) {
+        $lock = fopen($root . '/var/energetic/scheduler/process.lock', 'c');
+        $stopped = false !== $lock && flock($lock, LOCK_EX | LOCK_NB);
+        if ($stopped) {
+            flock($lock, LOCK_UN);
+        }
+        if (is_resource($lock)) {
+            fclose($lock);
+        }
+        if ($stopped) {
+            return;
+        }
+        usleep(10000);
+    }
+    if (function_exists('posix_kill') && $pid > 0) {
+        @posix_kill($pid, SIGKILL);
+    }
+    throw new RuntimeException('Scheduler fixture did not stop after SIGTERM.');
+}
+
 function runBenchmarkFixture(
     string $runner,
     string $root,
@@ -333,6 +526,7 @@ function runBenchmarkFixture(
         'MAGE_ROOT' => $root,
         'PATH' => $bin,
         'BENCHMARK_LOG' => $log,
+        'BENCHMARK_SCHEDULER_PORT' => (string) readBenchmarkSchedulerPort($root),
         'FAIL_ATTACK' => $fail ? '1' : '0',
         'FAIL_MODULE_DISABLE' => $failModuleDisable ? '1' : '0',
         'FAIL_DI_COMPILE_ONCE' => $failDiCompileOnce ? '1' : '0',
@@ -370,6 +564,7 @@ function runBenchmarkFixtureWithInterrupt(
         'MAGE_ROOT' => $root,
         'PATH' => $bin,
         'BENCHMARK_LOG' => $log,
+        'BENCHMARK_SCHEDULER_PORT' => (string) readBenchmarkSchedulerPort($root),
         'FAIL_ATTACK' => '0',
         'FAIL_MODULE_DISABLE' => '0',
         'FAIL_DI_COMPILE_ONCE' => '0',
@@ -441,6 +636,8 @@ try {
         $customerTargets
     );
     $targets = file_get_contents($root . '/var/energetic/benchmark/targets_guest.txt');
+    $schedulerToStop = startBenchmarkFixtureScheduler($root, $log);
+    $schedulerProcessesToStop[] = $schedulerToStop;
     [$code, $output] = runBenchmarkFixture($runner, $root, $bin, $log, false);
     assertBenchmark($code === 0, 'Benchmark failed: ' . $output);
     assertBenchmark(
@@ -583,12 +780,98 @@ try {
         ],
         'DI must compile once after all state changes in each benchmark/recovery transition.'
     );
+    assertBenchmark(
+        substr_count($commands, "cron-lock-held=yes\n")
+            === substr_count($commands, 'magento '),
+        'Magento Energetic cron lock was not held through every state transition and recovery command.'
+    );
+    assertBenchmark(
+        substr_count($commands, "cron-lock-held-during-attack=yes\n") === 84,
+        'Magento Energetic cron lock was not held during every benchmark attack.'
+    );
+    assertBenchmark(
+        substr_count($commands, "scheduler-started\n") === 3
+        && substr_count($commands, "scheduler-stopped\n") === 2,
+        sprintf(
+            'Scheduler lifecycle was not synchronized with benchmark transitions and restoration: starts=%d, stops=%d.',
+            substr_count($commands, "scheduler-started\n"),
+            substr_count($commands, "scheduler-stopped\n")
+        )
+    );
+    assertBenchmark(
+        substr_count($commands, 'vegeta attack -lazy ') === 84,
+        'Scheduler availability fixture did not exercise all benchmark attacks.'
+    );
+    assertBenchmark(
+        is_file($root . '/var/energetic/scheduler/process.pid')
+        && !is_file($root . '/var/energetic/benchmark/run_benchmark.recovery.json'),
+        'The original running scheduler state was not restored after benchmark completion.'
+    );
+    assertBenchmark(
+        substr_count($commands, "scheduler-started\n")
+            === substr_count($commands, "scheduler-stopped\n") + 1,
+        'Scheduler lifecycle did not return to its initial running state.'
+    );
+    $cronLockAfterBenchmark = fopen($root . '/var/energetic/scheduler/cron.lock', 'c');
+    assertBenchmark(
+        false !== $cronLockAfterBenchmark
+        && flock($cronLockAfterBenchmark, LOCK_EX | LOCK_NB),
+        'Magento Energetic cron lock was not released after state restoration.'
+    );
+    flock($cronLockAfterBenchmark, LOCK_UN);
+    fclose($cronLockAfterBenchmark);
+    stopBenchmarkFixtureScheduler($schedulerToStop);
+    unset($schedulerProcessesToStop[array_search($schedulerToStop, $schedulerProcessesToStop, true)]);
     assertBenchmark(strpos($output, 'Executing ') === false, 'Debug command output appeared without --debug.');
     assertBenchmark(
         file_get_contents($root . '/app/etc/config.php.state')
             === "ENERGETIC_M2ENERGETIC_ENABLED=1\nENERGETIC_M2ENERGETICCOLLECTOR_ENABLED=1\n",
         'Original module states were not restored.'
     );
+
+    $schedulerFailureFixture = $fixture . '-scheduler-failure';
+    $schedulerFailureBin = $schedulerFailureFixture . '/bin';
+    $schedulerFailureLog = $schedulerFailureFixture . '/commands.log';
+    $schedulerFailureRoot = prepareBenchmarkFixture(
+        $schedulerFailureFixture,
+        $schedulerFailureBin,
+        $schedulerFailureLog
+    );
+    $schedulerFailureProcess = startBenchmarkFixtureScheduler(
+        $schedulerFailureRoot,
+        $schedulerFailureLog
+    );
+    $schedulerProcessesToStop[] = $schedulerFailureProcess;
+    [$schedulerFailureCode, $schedulerFailureOutput] = runBenchmarkFixture(
+        $runner,
+        $schedulerFailureRoot,
+        $schedulerFailureBin,
+        $schedulerFailureLog,
+        true
+    );
+    assertBenchmark(
+        $schedulerFailureCode !== 0
+        && strpos($schedulerFailureOutput, 'Vegeta attack failed') !== false,
+        'Injected benchmark failure did not propagate.'
+    );
+    assertBenchmark(
+        is_file($schedulerFailureRoot . '/var/energetic/scheduler/process.pid')
+        && !is_file($schedulerFailureRoot . '/var/energetic/benchmark/run_benchmark.recovery.json'),
+        'Scheduler state was not restored after a benchmark failure.'
+    );
+    $schedulerFailureCronLock = fopen(
+        $schedulerFailureRoot . '/var/energetic/scheduler/cron.lock',
+        'c'
+    );
+    assertBenchmark(
+        false !== $schedulerFailureCronLock
+        && flock($schedulerFailureCronLock, LOCK_EX | LOCK_NB),
+        'Magento Energetic cron lock remained held after a benchmark failure.'
+    );
+    flock($schedulerFailureCronLock, LOCK_UN);
+    fclose($schedulerFailureCronLock);
+    stopBenchmarkFixtureScheduler($schedulerFailureProcess);
+    unset($schedulerProcessesToStop[array_search($schedulerFailureProcess, $schedulerProcessesToStop, true)]);
 
     $customerTargetsFixture = $fixture . '-with-customer-targets';
     $customerTargetsBin = $customerTargetsFixture . '/bin';
@@ -1104,8 +1387,12 @@ try {
 
     echo "Benchmark smoke tests passed.\n";
 } finally {
+    foreach ($schedulerProcessesToStop as $schedulerProcess) {
+        stopBenchmarkFixtureScheduler($schedulerProcess);
+    }
     removeBenchmarkFixture($fixture);
     removeBenchmarkFixture($fixture . '-failure');
+    removeBenchmarkFixture($fixture . '-scheduler-failure');
     removeBenchmarkFixture($fixture . '-initially-disabled');
     removeBenchmarkFixture($fixture . '-missing-customer-target');
     removeBenchmarkFixture($fixture . '-custom-repeats');

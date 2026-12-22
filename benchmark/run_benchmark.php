@@ -85,13 +85,25 @@ final class EnergeticBenchmarkRunner
     private const VEGETA_TIMEOUT = '30s';
     private const VEGETA_REDIRECTS = 2;
     private const VEGETA_MAX_WORKERS = 1;
+    private const SCHEDULER_LOCK_WAIT_SECONDS = 30;
+    private const SCHEDULER_START_WAIT_SECONDS = 10;
+    private const SCHEDULER_STOP_WAIT_SECONDS = 5;
+    private const SCHEDULER_WAIT_STEP_MICROSECONDS = 100000;
 
     private $magentoRoot;
     private $benchmarkDirectory;
     private $lockHandle;
+    private $schedulerCronLockHandle;
     private $recoveryMarker;
     private $temporaryDirectory;
     private $objectManager;
+    private $schedulerPidFile;
+    private $schedulerProcessLockFile;
+    private $schedulerCronLockFile;
+    private $schedulerWrapper;
+    private $schedulerHost = '127.0.0.1';
+    private $schedulerPort = 9456;
+    private $schedulerListenPort = 9456;
 
     private $debug = false;
     private $waitAfterTrigger = false;
@@ -148,17 +160,21 @@ final class EnergeticBenchmarkRunner
         try {
             $this->installSignalHandlers();
             $this->assertNotInterrupted();
-            if (is_file($this->recoveryMarker)) {
-                $this->recoverFromMarker();
-            }
             $this->preflightExecutables();
             $this->initializeMagento();
+            $this->initializeScheduler();
+            $this->acquireSchedulerCronLock();
+            if (is_file($this->recoveryMarker)) {
+                $this->recoveryMarkerWritten = true;
+                $this->recoverFromMarker();
+            }
             $this->samples = $this->readSamples();
             $this->targetFiles = $this->validateTargetFiles();
             $this->homePageUrls = $this->readHomePageUrls();
             $initialState = [
                 'module_enabled' => $this->readModuleEnabled(),
                 'collector_module_enabled' => $this->readOptionalModuleEnabled(),
+                'scheduler_running' => $this->isSchedulerRunning(),
             ];
             $this->temporaryDirectory = $this->createTemporaryDirectory();
             $this->snapshotTargetFiles();
@@ -175,7 +191,7 @@ final class EnergeticBenchmarkRunner
                 foreach ($coldStates as $enabled) {
                     $this->assertNotInterrupted();
                     $state = $enabled ? 'enabled' : 'disabled';
-                    $this->setModuleEnabled($enabled);
+                    $this->transitionBenchmarkState($enabled);
                     if ($this->debug) {
                         echo sprintf("\nCold benchmark with Energetic %s\n", $state);
                     }
@@ -187,7 +203,7 @@ final class EnergeticBenchmarkRunner
                 foreach (array_reverse($coldStates) as $enabled) {
                     $this->assertNotInterrupted();
                     $state = $enabled ? 'enabled' : 'disabled';
-                    $this->setModuleEnabled($enabled);
+                    $this->transitionBenchmarkState($enabled);
                     if ($this->debug) {
                         echo sprintf("\nHot benchmark with Energetic %s\n", $state);
                     }
@@ -232,6 +248,7 @@ final class EnergeticBenchmarkRunner
         if (!$this->recoveryMarkerWritten) {
             $this->removeTemporaryDirectory();
             $this->releaseLock();
+            $this->releaseSchedulerCronLock();
         }
         if ($failure) {
             throw $failure;
@@ -247,6 +264,7 @@ final class EnergeticBenchmarkRunner
         }
         try {
             $this->recoverFromMarker();
+            $this->releaseSchedulerCronLock();
         } catch (Throwable $exception) {
             fwrite(STDERR, "ERROR: Automatic module-state recovery failed; marker retained.\n");
         }
@@ -372,6 +390,402 @@ final class EnergeticBenchmarkRunner
         } catch (\Magento\Framework\Exception\LocalizedException $exception) {
             // Frontend area is already set.
         }
+    }
+
+    private function initializeScheduler(): void
+    {
+        if (!function_exists('posix_kill')) {
+            throw new RuntimeException('PHP POSIX is required to manage the Energetic scheduler safely.');
+        }
+
+        $deploymentConfig = $this->objectManager->get(\Magento\Framework\App\DeploymentConfig::class);
+        $host = $deploymentConfig->get('energetic/trigger/host', '127.0.0.1');
+        $port = $deploymentConfig->get('energetic/tcp/port', 9456);
+        if (!is_string($host)
+            || !preg_match('/^[A-Za-z0-9._:-]+$/', $host)
+            || (!is_int($port) && !ctype_digit((string) $port))
+            || (int) $port < 1
+            || (int) $port > 65535
+        ) {
+            throw new RuntimeException('Magento energetic scheduler host or TCP port is invalid.');
+        }
+
+        $schedulerDirectory = $this->magentoRoot . '/var/energetic/scheduler';
+        if (!is_dir($schedulerDirectory)
+            && !mkdir($schedulerDirectory, 0775, true)
+            && !is_dir($schedulerDirectory)
+        ) {
+            throw new RuntimeException('Could not create the Magento energetic scheduler directory.');
+        }
+
+        $this->schedulerHost = $host;
+        $this->schedulerPort = (int) $port;
+        $this->schedulerListenPort = $this->readSchedulerListenPort((int) $port);
+        $this->schedulerPidFile = $schedulerDirectory . '/process.pid';
+        $this->schedulerProcessLockFile = $schedulerDirectory . '/process.lock';
+        $this->schedulerCronLockFile = $schedulerDirectory . '/cron.lock';
+        $this->schedulerWrapper = $this->magentoRoot . '/vendor/energetic/m2-energetic/bin/m2energetic-scheduler';
+        if (!is_file($this->schedulerWrapper)
+            || !is_readable($this->schedulerWrapper)
+        ) {
+            throw new RuntimeException('Energetic scheduler wrapper is missing or unreadable.');
+        }
+    }
+
+    private function acquireSchedulerCronLock(): void
+    {
+        $handle = fopen($this->schedulerCronLockFile, 'c');
+        if (false === $handle) {
+            throw new RuntimeException('Could not open Magento energetic scheduler cron lock.');
+        }
+
+        $maxIterations = (int) ceil(
+            self::SCHEDULER_LOCK_WAIT_SECONDS * 1000000 / self::SCHEDULER_WAIT_STEP_MICROSECONDS
+        );
+        for ($attempt = 0; $attempt < $maxIterations; $attempt++) {
+            $this->assertNotInterrupted();
+            if (flock($handle, LOCK_EX | LOCK_NB)) {
+                $this->schedulerCronLockHandle = $handle;
+                return;
+            }
+            usleep(self::SCHEDULER_WAIT_STEP_MICROSECONDS);
+        }
+
+        fclose($handle);
+        throw new RuntimeException('Timed out waiting for Magento energetic scheduler cron to finish.');
+    }
+
+    private function readSchedulerListenPort(int $fallbackPort): int
+    {
+        $listenAddress = getenv('M2ENERGETIC_SCHEDULER_TCP_LISTEN_ADDR') ?: null;
+        $configPath = $this->magentoRoot . '/var/energetic/scheduler/config.toml';
+        if ($listenAddress === null
+            && is_readable($configPath)
+        ) {
+            $contents = file_get_contents($configPath);
+            if (is_string($contents)
+                && preg_match('/^\s*tcp_listen_addr\s*=\s*["\']([^"\']+)["\']\s*(?:#.*)?$/m', $contents, $matches)
+            ) {
+                $listenAddress = $matches[1];
+            }
+        }
+        if ($listenAddress === null) {
+            return $fallbackPort;
+        }
+
+        if (!preg_match('/^(?:\[[0-9A-Fa-f:]+\]|[^:]+):([0-9]{1,5})$/', $listenAddress, $matches)
+            || (int) $matches[1] < 1
+            || (int) $matches[1] > 65535
+        ) {
+            throw new RuntimeException('Energetic scheduler tcp_listen_addr is invalid.');
+        }
+        return (int) $matches[1];
+    }
+
+    private function releaseSchedulerCronLock(): void
+    {
+        if (is_resource($this->schedulerCronLockHandle)) {
+            flock($this->schedulerCronLockHandle, LOCK_UN);
+            fclose($this->schedulerCronLockHandle);
+            $this->schedulerCronLockHandle = null;
+        }
+    }
+
+    private function isLockHeld(string $path): bool
+    {
+        $handle = fopen($path, 'c');
+        if (false === $handle) {
+            throw new RuntimeException('Could not open scheduler lock file: ' . $path);
+        }
+        if (flock($handle, LOCK_EX | LOCK_NB)) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+            return false;
+        }
+        fclose($handle);
+        return true;
+    }
+
+    private function readSchedulerPid(): ?int
+    {
+        if (!is_readable($this->schedulerPidFile)) {
+            return null;
+        }
+        $value = trim((string) file_get_contents($this->schedulerPidFile));
+        if (!preg_match('/^[1-9][0-9]*$/', $value)) {
+            return null;
+        }
+        return (int) $value;
+    }
+
+    private function isExpectedSchedulerProcess(int $pid): bool
+    {
+        if ($pid < 1 || !@posix_kill($pid, 0)) {
+            return false;
+        }
+
+        if (PHP_OS === 'Linux') {
+            $executable = @readlink('/proc/' . $pid . '/exe');
+            $commandLine = @file_get_contents('/proc/' . $pid . '/cmdline');
+            return (is_string($executable)
+                    && strpos(basename($executable), 'm2energetic-scheduler') === 0)
+                || (is_string($commandLine)
+                    && strpos(str_replace("\0", ' ', $commandLine), 'm2energetic-scheduler') !== false);
+        }
+
+        if (PHP_OS === 'Darwin') {
+            $output = [];
+            $status = 0;
+            exec('ps -p ' . $pid . ' -o command=', $output, $status);
+            return $status === 0
+                && strpos(implode(' ', $output), 'm2energetic-scheduler') !== false;
+        }
+
+        return false;
+    }
+
+    private function hasSchedulerListener(int $pid): bool
+    {
+        if (PHP_OS === 'Darwin') {
+            $output = [];
+            $status = 0;
+            exec(
+                'lsof -nP -a -p ' . $pid . ' -iTCP:' . $this->schedulerListenPort . ' -sTCP:LISTEN 2>/dev/null',
+                $output,
+                $status
+            );
+            return $status === 0 && count($output) > 1;
+        }
+
+        if (PHP_OS !== 'Linux') {
+            return false;
+        }
+
+        $port = sprintf('%04X', $this->schedulerListenPort);
+        $listeningInodes = [];
+        foreach (['/proc/net/tcp', '/proc/net/tcp6'] as $table) {
+            if (!is_readable($table)) {
+                continue;
+            }
+            foreach (file($table, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+                $columns = preg_split('/\s+/', trim($line));
+                if (isset($columns[1], $columns[3], $columns[9])
+                    && substr($columns[1], -5) === ':' . $port
+                    && $columns[3] === '0A'
+                ) {
+                    $listeningInodes[$columns[9]] = true;
+                }
+            }
+        }
+        if (!$listeningInodes) {
+            return false;
+        }
+
+        foreach (glob('/proc/' . $pid . '/fd/*') ?: [] as $descriptor) {
+            $socket = @readlink($descriptor);
+            if (is_string($socket)
+                && preg_match('/^socket:\[(\d+)\]$/', $socket, $matches)
+                && isset($listeningInodes[$matches[1]])
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function isSchedulerTcpReachable(): bool
+    {
+        $host = $this->schedulerHost;
+        if (strpos($host, ':') !== false
+            && $host[0] !== '['
+        ) {
+            $host = '[' . $host . ']';
+        }
+        $socket = @stream_socket_client(
+            'tcp://' . $host . ':' . $this->schedulerPort,
+            $errorCode,
+            $errorMessage,
+            1
+        );
+        if (false === $socket) {
+            return false;
+        }
+        fclose($socket);
+        return true;
+    }
+
+    private function isSchedulerReady(int $pid): bool
+    {
+        return $this->isExpectedSchedulerProcess($pid)
+            && $this->isLockHeld($this->schedulerProcessLockFile)
+            && $this->hasSchedulerListener($pid)
+            && $this->isSchedulerTcpReachable();
+    }
+
+    private function isSchedulerRunning(): bool
+    {
+        if (!$this->isLockHeld($this->schedulerProcessLockFile)) {
+            return false;
+        }
+        $pid = $this->readSchedulerPid();
+        if ($pid === null
+            || !$this->isExpectedSchedulerProcess($pid)
+        ) {
+            throw new RuntimeException('Scheduler process lock is held, but its PID is missing or invalid.');
+        }
+        if (!$this->isSchedulerReady($pid)) {
+            throw new RuntimeException('Energetic scheduler is running but failed its initial readiness check.');
+        }
+        return true;
+    }
+
+    private function waitForSchedulerReady(): void
+    {
+        $maxIterations = (int) ceil(
+            self::SCHEDULER_START_WAIT_SECONDS * 1000000 / self::SCHEDULER_WAIT_STEP_MICROSECONDS
+        );
+        for ($attempt = 0; $attempt < $maxIterations; $attempt++) {
+            $this->assertNotInterrupted();
+            $pid = $this->readSchedulerPid();
+            if ($pid !== null && $this->isSchedulerReady($pid)) {
+                if ($this->debug) {
+                    echo sprintf("Energetic scheduler is ready (PID %d).\n", $pid);
+                }
+                return;
+            }
+            usleep(self::SCHEDULER_WAIT_STEP_MICROSECONDS);
+        }
+        throw new RuntimeException('Energetic scheduler did not become ready before benchmark requests.');
+    }
+
+    private function startScheduler(): void
+    {
+        $maxIterations = (int) ceil(
+            self::SCHEDULER_START_WAIT_SECONDS * 1000000 / self::SCHEDULER_WAIT_STEP_MICROSECONDS
+        );
+        for ($attempt = 0; $attempt < $maxIterations; $attempt++) {
+            $this->assertNotInterrupted();
+            if ($this->isLockHeld($this->schedulerProcessLockFile)) {
+                $pid = $this->readSchedulerPid();
+                if ($pid !== null
+                    && $this->isExpectedSchedulerProcess($pid)
+                    && $this->isSchedulerReady($pid)
+                ) {
+                    return;
+                }
+                usleep(self::SCHEDULER_WAIT_STEP_MICROSECONDS);
+                continue;
+            }
+
+            $pid = $this->readSchedulerPid();
+            if ($pid !== null
+                && $this->isExpectedSchedulerProcess($pid)
+            ) {
+                throw new RuntimeException('Energetic scheduler PID is alive without holding its process lock.');
+            }
+            if (is_file($this->schedulerPidFile)) {
+                unlink($this->schedulerPidFile);
+            }
+
+            $originalDirectory = getcwd();
+            if (!chdir($this->magentoRoot)) {
+                throw new RuntimeException('Could not change to Magento root to start the scheduler.');
+            }
+            try {
+                $this->executeCommand(
+                    [PHP_BINARY, $this->schedulerWrapper],
+                    false,
+                    'Could not start the Energetic scheduler.',
+                    true,
+                    'Scheduler startup'
+                );
+            } finally {
+                if (is_string($originalDirectory)) {
+                    chdir($originalDirectory);
+                }
+            }
+            $this->waitForSchedulerReady();
+            return;
+        }
+        throw new RuntimeException('Energetic scheduler did not become ready before benchmark requests.');
+    }
+
+    private function stopScheduler(): void
+    {
+        $lockHeld = $this->isLockHeld($this->schedulerProcessLockFile);
+        $pid = $this->readSchedulerPid();
+        if (!$lockHeld) {
+            if ($pid !== null
+                && $this->isExpectedSchedulerProcess($pid)
+            ) {
+                throw new RuntimeException('Energetic scheduler PID is alive without holding its process lock.');
+            }
+            if (is_file($this->schedulerPidFile)) {
+                unlink($this->schedulerPidFile);
+            }
+            return;
+        }
+        if ($pid === null || !$this->isExpectedSchedulerProcess($pid)) {
+            throw new RuntimeException('Scheduler process lock is held, but its PID is missing or invalid.');
+        }
+
+        if (!@posix_kill($pid, SIGTERM)) {
+            throw new RuntimeException('Could not send SIGTERM to the verified Energetic scheduler process.');
+        }
+
+        $maxIterations = (int) ceil(
+            self::SCHEDULER_STOP_WAIT_SECONDS * 1000000 / self::SCHEDULER_WAIT_STEP_MICROSECONDS
+        );
+        for ($attempt = 0; $attempt < $maxIterations; $attempt++) {
+            $this->assertNotInterrupted();
+            if (!$this->isLockHeld($this->schedulerProcessLockFile)) {
+                $this->deleteSchedulerPid($pid);
+                if ($this->debug) {
+                    echo sprintf("Energetic scheduler stopped (PID %d).\n", $pid);
+                }
+                return;
+            }
+            usleep(self::SCHEDULER_WAIT_STEP_MICROSECONDS);
+        }
+
+        if ($this->isLockHeld($this->schedulerProcessLockFile)
+            && $this->isExpectedSchedulerProcess($pid)
+        ) {
+            @posix_kill($pid, SIGKILL);
+        }
+        for ($attempt = 0; $attempt < $maxIterations; $attempt++) {
+            $this->assertNotInterrupted();
+            if (!$this->isLockHeld($this->schedulerProcessLockFile)) {
+                $this->deleteSchedulerPid($pid);
+                return;
+            }
+            usleep(self::SCHEDULER_WAIT_STEP_MICROSECONDS);
+        }
+        throw new RuntimeException('Energetic scheduler did not stop and release its process lock.');
+    }
+
+    private function deleteSchedulerPid(int $pid): void
+    {
+        if ($this->readSchedulerPid() === $pid
+            && is_file($this->schedulerPidFile)
+        ) {
+            unlink($this->schedulerPidFile);
+        }
+    }
+
+    private function transitionBenchmarkState(bool $enabled): void
+    {
+        if (!$enabled) {
+            $this->stopScheduler();
+            if ($this->isLockHeld($this->schedulerProcessLockFile)) {
+                throw new RuntimeException('Energetic scheduler process lock is still held before disabled benchmark phase.');
+            }
+            $this->setModuleEnabled(false);
+            return;
+        }
+
+        $this->setModuleEnabled(true);
+        $this->startScheduler();
     }
 
     private function readSamples(): array
@@ -970,6 +1384,8 @@ final class EnergeticBenchmarkRunner
                 || (array_key_exists('collector_module_enabled', $state)
                     && $state['collector_module_enabled'] !== null
                     && !is_bool($state['collector_module_enabled']))
+                || (array_key_exists('scheduler_running', $state)
+                    && !is_bool($state['scheduler_running']))
             ) {
                 throw new RuntimeException('Invalid recovery marker; manual module-state recovery is required.');
             }
@@ -979,10 +1395,17 @@ final class EnergeticBenchmarkRunner
                 fwrite(STDOUT, "Restoring modules states\n");
             }
 
+            $schedulerShouldRun = array_key_exists('scheduler_running', $state)
+                ? $state['scheduler_running']
+                : $state['module_enabled'];
+            $this->stopScheduler();
             $this->setModuleStates(
                 $state['module_enabled'],
                 $state['collector_module_enabled']
             );
+            if ($schedulerShouldRun) {
+                $this->startScheduler();
+            }
 
             if (isset($state['temporary_directory'])) {
                 $temp = $state['temporary_directory'];
